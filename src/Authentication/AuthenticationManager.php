@@ -7,6 +7,7 @@ namespace GouveaTech\Authentication\Authentication;
 use Closure;
 use GouveaTech\Authentication\Config\AuthenticationConfiguration;
 use GouveaTech\Authentication\Contract\AuthenticationRateLimiterInterface;
+use GouveaTech\Authentication\Contract\AuthenticationIncidentReporterInterface;
 use GouveaTech\Authentication\Contract\AuthenticationServiceInterface;
 use GouveaTech\Authentication\Contract\AuthenticatableInterface;
 use GouveaTech\Authentication\Contract\CredentialVerifierInterface;
@@ -24,12 +25,13 @@ final class AuthenticationManager implements AuthenticationServiceInterface
         private readonly CredentialVerifierInterface $credentials,
         private readonly AuthenticationRateLimiterInterface $limiter,
         private readonly AuthenticationConfiguration $configuration,
+        private readonly AuthenticationIncidentReporterInterface $incidents,
     ) {
     }
 
     public function authenticate(
-        string $identifier,
-        string $password,
+        #[\SensitiveParameter] string $identifier,
+        #[\SensitiveParameter] string $password,
         SessionManagerInterface $session,
         string $context = 'default',
     ): ?AuthenticatedIdentity {
@@ -40,25 +42,33 @@ final class AuthenticationManager implements AuthenticationServiceInterface
             return null;
         }
         if (trim($identifier) === '' || strlen($identifier) > 1024
-            || $password === '' || strlen($password) > 4096
+            || !$this->callBoolean(fn (): bool => $this->credentials->isValidPassword($password))
         ) {
+            $this->acquireIdentityBucket(
+                'login.unresolved-rate-limit',
+                $this->configuration->unresolvedIdentityRateLimitBucket('login', $context),
+            );
             $this->callBoolean(fn (): bool => $this->credentials->verifyUnknown($password));
             return null;
         }
 
         $user = $this->callUser(fn (): ?AuthenticatableInterface => $this->users->retrieveByCredentials($identifier, $context));
         if ($user === null) {
+            $this->acquireIdentityBucket(
+                'login.unresolved-rate-limit',
+                $this->configuration->unresolvedIdentityRateLimitBucket('login', $context),
+            );
             $this->callBoolean(fn (): bool => $this->credentials->verifyUnknown($password));
             return null;
         }
 
-        $passwordValid = $this->callBoolean(fn (): bool => $this->credentials->verify(
-            $password,
-            $user->authenticationPasswordHash(),
-        ));
-        $enabled = $this->callBoolean(fn (): bool => $user->authenticationEnabled());
         $userContext = $this->callString(fn (): string => $user->authenticationContext());
-        if (!$passwordValid || !$enabled || $userContext !== $context) {
+        if ($userContext !== $context) {
+            $this->acquireIdentityBucket(
+                'login.unresolved-rate-limit',
+                $this->configuration->unresolvedIdentityRateLimitBucket('login', $context),
+            );
+            $this->callBoolean(fn (): bool => $this->credentials->verifyUnknown($password));
             return null;
         }
 
@@ -68,18 +78,34 @@ final class AuthenticationManager implements AuthenticationServiceInterface
             throw new AuthenticationServiceUnavailableException([$failure]);
         }
 
+        $identityBucket = $this->configuration->identityRateLimitBucket('login', $identity);
+        $identityBucketAllowed = $this->acquireIdentityBucket('login.identity-rate-limit', $identityBucket);
+
+        $passwordValid = $this->callBoolean(fn (): bool => $this->credentials->verify(
+            $password,
+            $user->authenticationPasswordHash(),
+        ));
+        $enabled = $this->callBoolean(fn (): bool => $user->authenticationEnabled());
+        if (!$passwordValid || !$enabled || !$identityBucketAllowed) {
+            return null;
+        }
+
         if ($this->callBoolean(fn (): bool => $this->credentials->needsRehash($user->authenticationPasswordHash()))) {
             $newHash = $this->callString(fn (): string => $this->credentials->hash($password));
-            $this->callVoid(function () use ($user, $newHash): void {
-                $this->users->updatePasswordHash($user, $newHash);
+            $rehashPersisted = $this->callBoolean(function () use ($user, $newHash, $identity): bool {
+                return $this->users->updatePasswordHash($user, $newHash, $identity->version);
             });
+            if (!$rehashPersisted) {
+                return null;
+            }
         }
 
         try {
             $session->regenerate();
             $session->set($this->configuration->identitySessionKey, $identity->toSessionValue());
-            $this->callVoid(function () use ($bucket): void {
+            $this->callVoid(function () use ($bucket, $identityBucket): void {
                 $this->limiter->reset($bucket);
+                $this->limiter->reset($identityBucket);
             });
         } catch (Throwable $failure) {
             $causes = [$failure];
@@ -99,15 +125,15 @@ final class AuthenticationManager implements AuthenticationServiceInterface
         return $identity;
     }
 
-    public function currentIdentity(SessionManagerInterface $session): ?AuthenticatedIdentity
+    public function currentIdentity(SessionManagerInterface $session, string $expectedContext): ?AuthenticatedIdentity
     {
-        $resolved = $this->resolveCurrent($session);
+        $resolved = $this->resolveCurrent($session, $expectedContext);
         return $resolved['identity'] ?? null;
     }
 
-    public function currentUser(SessionManagerInterface $session): ?AuthenticatableInterface
+    public function currentUser(SessionManagerInterface $session, string $expectedContext): ?AuthenticatableInterface
     {
-        $resolved = $this->resolveCurrent($session);
+        $resolved = $this->resolveCurrent($session, $expectedContext);
         return $resolved['user'] ?? null;
     }
 
@@ -127,9 +153,10 @@ final class AuthenticationManager implements AuthenticationServiceInterface
     }
 
     /** @return array{identity: AuthenticatedIdentity, user: AuthenticatableInterface}|null */
-    private function resolveCurrent(SessionManagerInterface $session): ?array
+    private function resolveCurrent(SessionManagerInterface $session, string $expectedContext): ?array
     {
         try {
+            self::assertContext($expectedContext);
             if (!$session->has($this->configuration->identitySessionKey)) {
                 return null;
             }
@@ -139,6 +166,11 @@ final class AuthenticationManager implements AuthenticationServiceInterface
             );
             if ($identity === null) {
                 $session->remove($this->configuration->identitySessionKey);
+                return null;
+            }
+
+            if ($identity->context !== $expectedContext) {
+                $session->invalidate();
                 return null;
             }
 
@@ -197,6 +229,16 @@ final class AuthenticationManager implements AuthenticationServiceInterface
         $this->call($operation);
     }
 
+    private function acquireIdentityBucket(string $operation, #[\SensitiveParameter] string $bucket): bool
+    {
+        try {
+            return $this->callBoolean(fn (): bool => $this->limiter->acquire($bucket));
+        } catch (Throwable $failure) {
+            $this->reportIncident($operation, $failure);
+            return false;
+        }
+    }
+
     private function call(Closure $operation): mixed
     {
         try {
@@ -206,6 +248,39 @@ final class AuthenticationManager implements AuthenticationServiceInterface
         } catch (Throwable $failure) {
             throw new AuthenticationServiceUnavailableException([$failure]);
         }
+    }
+
+    private function reportIncident(string $operation, #[\SensitiveParameter] Throwable $failure): void
+    {
+        try {
+            $this->incidents->report($operation, $failure);
+        } catch (Throwable $reportingFailure) {
+            $message = sprintf(
+                '[GouveaTech Authentication] protected diagnostics failed for %s (%s; reporter %s).',
+                preg_match('/\A[a-z0-9._-]{1,80}\z/D', $operation) === 1 ? $operation : 'unknown-operation',
+                self::safeFailureClasses($failure),
+                $reportingFailure::class,
+            );
+            try {
+                error_log($message);
+            } catch (Throwable) {
+                // The public result remains uniform even if all configured diagnostic channels are unavailable.
+            }
+        }
+    }
+
+    private static function safeFailureClasses(Throwable $failure): string
+    {
+        $classes = [$failure::class];
+        if ($failure instanceof AuthenticationServiceUnavailableException) {
+            foreach ($failure->causes() as $cause) {
+                $classes[] = $cause::class;
+            }
+        } elseif ($failure->getPrevious() !== null) {
+            $classes[] = $failure->getPrevious()::class;
+        }
+
+        return implode(',', array_slice($classes, 0, 8));
     }
 
     private static function assertContext(string $context): void

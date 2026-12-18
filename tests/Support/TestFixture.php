@@ -34,6 +34,8 @@ abstract class TestFixture extends TestCase
 
     protected TestDelivery $delivery;
 
+    protected TestIncidentReporter $incidents;
+
     protected AuthenticationManager $authentication;
 
     protected PasswordRecoveryManager $recovery;
@@ -50,6 +52,7 @@ abstract class TestFixture extends TestCase
         $this->clock = new TestClock();
         $this->resetStore = new TestResetStore();
         $this->delivery = new TestDelivery();
+        $this->incidents = new TestIncidentReporter();
         $this->user = new TestUser('account-123', $this->hasher->hash('correct horse battery staple'));
         $this->users->add($this->user, 'ada@example.test');
         $this->authentication = new AuthenticationManager(
@@ -57,6 +60,7 @@ abstract class TestFixture extends TestCase
             $this->credentials,
             $this->limiter,
             $this->configuration,
+            $this->incidents,
         );
         $this->recovery = new PasswordRecoveryManager(
             $this->users,
@@ -67,6 +71,7 @@ abstract class TestFixture extends TestCase
             new TokenGenerator(),
             $this->clock,
             $this->configuration,
+            $this->incidents,
         );
     }
 }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace GouveaTech\Authentication\Tests\Http;
 
 use GouveaTech\Authentication\Contract\AuthenticationServiceInterface;
+use GouveaTech\Authentication\Tests\Support\FixedAuthenticationContextResolver;
 use GouveaTech\Authentication\Http\AuthenticationMiddleware;
 use GouveaTech\Authentication\Identity\AuthenticatedIdentity;
 use GouveaTech\Authentication\Tests\Support\TestFixture;
@@ -27,6 +28,7 @@ final class AuthenticationMiddlewareTest extends TestFixture
             $factory,
             $factory,
             new SessionConfiguration(secure: false),
+            new FixedAuthenticationContextResolver(),
         );
         $session = new TestSession();
         $request = $factory->createServerRequest('GET', '/private')
@@ -59,6 +61,7 @@ final class AuthenticationMiddlewareTest extends TestFixture
             $factory,
             $factory,
             new SessionConfiguration(secure: false),
+            new FixedAuthenticationContextResolver(),
         );
         $session = new TestSession();
         $this->authentication->authenticate('ada@example.test', 'correct horse battery staple', $session);
@@ -97,6 +100,7 @@ final class AuthenticationMiddlewareTest extends TestFixture
             $factory,
             $factory,
             new SessionConfiguration(secure: false),
+            new FixedAuthenticationContextResolver(),
         );
         $session = new TestSession();
         $session->values[$this->configuration->identitySessionKey] = AuthenticatedIdentity::fromUser($this->user)->toSessionValue();
@@ -118,5 +122,46 @@ final class AuthenticationMiddlewareTest extends TestFixture
 
         self::assertSame(503, $response->getStatusCode());
         self::assertSame('Authentication is temporarily unavailable.', (string) $response->getBody());
+    }
+
+    public function testMiddlewareRejectsDifferentTenantContextBeforeProviderLookup(): void
+    {
+        $factory = new Psr17Factory();
+        $container = new Container();
+        $container->instance(AuthenticationServiceInterface::class, $this->authentication);
+        $middleware = new AuthenticationMiddleware(
+            $container,
+            $factory,
+            $factory,
+            new SessionConfiguration(secure: false),
+            new FixedAuthenticationContextResolver('tenantB'),
+        );
+        $tenantUser = new \GouveaTech\Authentication\Tests\Support\TestUser(
+            'tenant-user',
+            $this->hasher->hash('tenant-password'),
+            'tenantA',
+        );
+        $session = new TestSession();
+        $session->values[$this->configuration->identitySessionKey] = AuthenticatedIdentity::fromUser($tenantUser)->toSessionValue();
+        $request = $factory->createServerRequest('GET', '/private')
+            ->withHeader('X-Tenant-ID', 'tenantA')
+            ->withCookieParams(['GOUVEATECHSESSID' => 'valid-session-id'])
+            ->withAttribute(SessionManagerInterface::REQUEST_ATTRIBUTE, $session);
+        $handler = new class($factory) implements RequestHandlerInterface {
+            public function __construct(private readonly Psr17Factory $factory)
+            {
+            }
+
+            public function handle(ServerRequestInterface $request): ResponseInterface
+            {
+                return $this->factory->createResponse(200);
+            }
+        };
+
+        $response = $middleware->process($request, $handler);
+
+        self::assertSame(401, $response->getStatusCode());
+        self::assertTrue($session->invalidated);
+        self::assertSame(0, $this->users->identityLookups);
     }
 }

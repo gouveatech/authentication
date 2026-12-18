@@ -8,8 +8,8 @@ namespace GouveaTech\Authentication\Contract;
 interface AuthenticationRateLimiterInterface
 {
     /** Atomically record one attempt and return whether processing may continue. */
-    public function acquire(string $bucket): bool;
+    public function acquire(#[\SensitiveParameter] string $bucket): bool;
 
     /** Clear the bucket after successful authentication. */
-    public function reset(string $bucket): void;
+    public function reset(#[\SensitiveParameter] string $bucket): void;
 }

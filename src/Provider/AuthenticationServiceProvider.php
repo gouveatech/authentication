@@ -7,6 +7,7 @@ namespace GouveaTech\Authentication\Provider;
 use GouveaTech\Authentication\Authentication\AuthenticationManager;
 use GouveaTech\Authentication\Config\AuthenticationConfiguration;
 use GouveaTech\Authentication\Contract\AuthenticationRateLimiterInterface;
+use GouveaTech\Authentication\Contract\AuthenticationIncidentReporterInterface;
 use GouveaTech\Authentication\Contract\AuthenticationServiceInterface;
 use GouveaTech\Authentication\Contract\CredentialVerifierInterface;
 use GouveaTech\Authentication\Contract\PasswordRecoveryDeliveryInterface;
@@ -14,6 +15,7 @@ use GouveaTech\Authentication\Contract\PasswordRecoveryServiceInterface;
 use GouveaTech\Authentication\Contract\PasswordResetTokenStoreInterface;
 use GouveaTech\Authentication\Contract\UserProviderInterface;
 use GouveaTech\Authentication\Credential\SecurityPasswordCredentialVerifier;
+use GouveaTech\Authentication\Diagnostics\ErrorLogAuthenticationIncidentReporter;
 use GouveaTech\Authentication\Recovery\PasswordRecoveryManager;
 use GouveaTech\Core\Application\Application;
 use GouveaTech\Core\Config\ConfigRepository;
@@ -62,6 +64,14 @@ final class AuthenticationServiceProvider implements ServiceProvider
             );
         }
 
+        if (!$container->has(AuthenticationIncidentReporterInterface::class)) {
+            $container->factory(
+                AuthenticationIncidentReporterInterface::class,
+                static fn (): AuthenticationIncidentReporterInterface => new ErrorLogAuthenticationIncidentReporter(),
+                Lifetime::SINGLETON,
+            );
+        }
+
         if (!$container->has(AuthenticationServiceInterface::class)) {
             $container->factory(
                 AuthenticationServiceInterface::class,
@@ -69,16 +79,18 @@ final class AuthenticationServiceProvider implements ServiceProvider
                     $users = $container->get(UserProviderInterface::class);
                     $credentials = $container->get(CredentialVerifierInterface::class);
                     $limiter = $container->get(AuthenticationRateLimiterInterface::class);
+                    $incidents = $container->get(AuthenticationIncidentReporterInterface::class);
                     $settings = $container->get(AuthenticationConfiguration::class);
                     if (!$users instanceof UserProviderInterface
                         || !$credentials instanceof CredentialVerifierInterface
                         || !$limiter instanceof AuthenticationRateLimiterInterface
+                        || !$incidents instanceof AuthenticationIncidentReporterInterface
                         || !$settings instanceof AuthenticationConfiguration
                     ) {
                         throw new RuntimeException('Authentication adapters are not configured.');
                     }
 
-                    return new AuthenticationManager($users, $credentials, $limiter, $settings);
+                    return new AuthenticationManager($users, $credentials, $limiter, $settings, $incidents);
                 },
                 Lifetime::SCOPED,
             );
@@ -93,6 +105,7 @@ final class AuthenticationServiceProvider implements ServiceProvider
                     $limiter = $container->get(AuthenticationRateLimiterInterface::class);
                     $tokens = $container->get(PasswordResetTokenStoreInterface::class);
                     $delivery = $container->get(PasswordRecoveryDeliveryInterface::class);
+                    $incidents = $container->get(AuthenticationIncidentReporterInterface::class);
                     $generator = new TokenGenerator();
                     $settings = $container->get(AuthenticationConfiguration::class);
                     $clock = $container->has(ClockInterface::class)
@@ -103,6 +116,7 @@ final class AuthenticationServiceProvider implements ServiceProvider
                         || !$limiter instanceof AuthenticationRateLimiterInterface
                         || !$tokens instanceof PasswordResetTokenStoreInterface
                         || !$delivery instanceof PasswordRecoveryDeliveryInterface
+                        || !$incidents instanceof AuthenticationIncidentReporterInterface
                         || !$settings instanceof AuthenticationConfiguration
                         || !$clock instanceof ClockInterface
                     ) {
@@ -118,6 +132,7 @@ final class AuthenticationServiceProvider implements ServiceProvider
                         $generator,
                         $clock,
                         $settings,
+                        $incidents,
                     );
                 },
                 Lifetime::SCOPED,

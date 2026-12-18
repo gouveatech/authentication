@@ -7,7 +7,9 @@ namespace GouveaTech\Authentication\Tests\Authentication;
 use GouveaTech\Authentication\Exception\AuthenticationServiceUnavailableException;
 use GouveaTech\Authentication\Identity\AuthenticatedIdentity;
 use GouveaTech\Authentication\Authentication\AuthenticationManager;
+use GouveaTech\Authentication\Contract\CredentialVerifierInterface;
 use GouveaTech\Authentication\Tests\Support\AlwaysRehashVerifier;
+use GouveaTech\Authentication\Tests\Support\TestSession;
 use GouveaTech\Authentication\Tests\Support\TestFixture;
 
 final class AuthenticationManagerTest extends TestFixture
@@ -23,8 +25,11 @@ final class AuthenticationManagerTest extends TestFixture
         self::assertInstanceOf(AuthenticatedIdentity::class, $identity);
         self::assertSame(1, $this->session->regenerations);
         self::assertSame($identity->toSessionValue(), $this->session->values[$this->configuration->identitySessionKey]);
-        self::assertSame($this->user, $this->authentication->currentUser($this->session));
-        self::assertSame($this->limiter->acquired[0] ?? null, $this->limiter->reset[0] ?? null);
+        self::assertSame($this->user, $this->authentication->currentUser($this->session, 'default'));
+        self::assertCount(2, $this->limiter->acquired);
+        self::assertCount(2, $this->limiter->reset);
+        self::assertSame($this->limiter->acquired[0], $this->limiter->reset[0]);
+        self::assertSame($this->limiter->acquired[1], $this->limiter->reset[1]);
         self::assertNotSame('ada@example.test', $this->limiter->acquired[0] ?? null);
     }
 
@@ -35,7 +40,7 @@ final class AuthenticationManagerTest extends TestFixture
 
         self::assertSame([], $this->session->values);
         self::assertSame(0, $this->session->regenerations);
-        self::assertCount(2, $this->limiter->acquired);
+        self::assertCount(4, $this->limiter->acquired);
         self::assertNotSame('ada@example.test', $this->limiter->acquired[0]);
         self::assertNotSame('missing@example.test', $this->limiter->acquired[1]);
     }
@@ -57,7 +62,7 @@ final class AuthenticationManagerTest extends TestFixture
         $this->authentication->authenticate('ada@example.test', 'correct horse battery staple', $this->session);
         $this->user->version = '2';
 
-        self::assertNull($this->authentication->currentIdentity($this->session));
+        self::assertNull($this->authentication->currentIdentity($this->session, 'default'));
         self::assertTrue($this->session->invalidated);
         self::assertSame([], $this->session->values);
     }
@@ -107,8 +112,8 @@ final class AuthenticationManagerTest extends TestFixture
         $secondRequestSession = new \GouveaTech\Authentication\Tests\Support\TestSession();
         $this->authentication->authenticate('ada@example.test', 'correct horse battery staple', $firstRequestSession);
 
-        self::assertSame($this->user, $this->authentication->currentUser($firstRequestSession));
-        self::assertNull($this->authentication->currentUser($secondRequestSession));
+        self::assertSame($this->user, $this->authentication->currentUser($firstRequestSession, 'default'));
+        self::assertNull($this->authentication->currentUser($secondRequestSession, 'default'));
         self::assertSame([], $secondRequestSession->values);
     }
 
@@ -135,6 +140,7 @@ final class AuthenticationManagerTest extends TestFixture
             new AlwaysRehashVerifier($this->hasher),
             $this->limiter,
             $this->configuration,
+            $this->incidents,
         );
 
         self::assertNotNull($authentication->authenticate('ada@example.test', 'correct horse battery staple', $this->session));
@@ -149,7 +155,101 @@ final class AuthenticationManagerTest extends TestFixture
         self::assertNull($this->authentication->authenticate('ada@example.test', '', $this->session));
 
         self::assertSame(0, $this->users->credentialLookups);
-        self::assertCount(2, $this->limiter->acquired);
+        self::assertCount(4, $this->limiter->acquired);
         self::assertSame([], $this->session->values);
+    }
+
+    public function testTenantContextMismatchInvalidatesBeforeProviderLookup(): void
+    {
+        $tenantUser = new \GouveaTech\Authentication\Tests\Support\TestUser(
+            'tenant-user',
+            $this->hasher->hash('tenant-password'),
+            'tenantA',
+        );
+        $this->session->values[$this->configuration->identitySessionKey] = AuthenticatedIdentity::fromUser($tenantUser)->toSessionValue();
+        $this->users->fail = true;
+
+        self::assertNull($this->authentication->currentIdentity($this->session, 'tenantB'));
+        self::assertTrue($this->session->invalidated);
+        self::assertSame(0, $this->users->identityLookups);
+    }
+
+    public function testResolvedIdentityBucketUnifiesAliasesAndUnicodeVariants(): void
+    {
+        $variants = ['ADA@example.test', 'ada@example.test', "e\u{0301}lio@example.test", "ÉLIO@example.test", "ada@example.test\u{00A0}"];
+        foreach ($variants as $variant) {
+            $this->users->users[$variant] = $this->user;
+        }
+
+        foreach ($variants as $variant) {
+            self::assertNotNull($this->authentication->authenticate($variant, 'correct horse battery staple', new TestSession()));
+        }
+
+        $identityBuckets = [];
+        foreach (array_chunk($this->limiter->acquired, 2) as $pair) {
+            $identityBuckets[] = $pair[1];
+        }
+        self::assertCount(5, $identityBuckets);
+        self::assertCount(1, array_unique($identityBuckets));
+    }
+
+    public function testCredentialRehashCannotOverwriteAConcurrentPasswordReset(): void
+    {
+        $this->recovery->request('ada@example.test');
+        $resetToken = $this->delivery->deliveries[0]['token'];
+        $hasher = $this->hasher;
+        $verifier = new class($hasher) implements CredentialVerifierInterface {
+            public function __construct(private readonly \GouveaTech\Security\Password\PasswordHasher $hasher)
+            {
+            }
+
+            public function isValidPassword(#[\SensitiveParameter] string $password): bool
+            {
+                return $password !== '' && strlen($password) <= 72 && !str_contains($password, "\0");
+            }
+
+            public function hash(#[\SensitiveParameter] string $password): string
+            {
+                return $this->hasher->hash($password);
+            }
+
+            public function verify(#[\SensitiveParameter] string $password, #[\SensitiveParameter] string $passwordHash): bool
+            {
+                return $this->hasher->verify($password, $passwordHash);
+            }
+
+            public function needsRehash(#[\SensitiveParameter] string $passwordHash): bool
+            {
+                \Fiber::suspend('verified-before-rehash');
+                return true;
+            }
+
+            public function verifyUnknown(#[\SensitiveParameter] string $password): bool
+            {
+                return false;
+            }
+        };
+        $authentication = new AuthenticationManager(
+            $this->users,
+            $verifier,
+            $this->limiter,
+            $this->configuration,
+            $this->incidents,
+        );
+        $session = new TestSession();
+        $login = new \Fiber(fn () => $authentication->authenticate(
+            'ada@example.test',
+            'correct horse battery staple',
+            $session,
+        ));
+
+        self::assertSame('verified-before-rehash', $login->start());
+        self::assertTrue($this->recovery->complete($resetToken, 'replacement-password'));
+        $login->resume();
+
+        self::assertNull($login->getReturn());
+        self::assertSame('2', $this->user->version);
+        self::assertTrue($this->credentials->verify('replacement-password', $this->user->passwordHash));
+        self::assertSame([], $session->values);
     }
 }

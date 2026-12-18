@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace GouveaTech\Authentication\Http;
 
 use GouveaTech\Authentication\Contract\AuthenticationServiceInterface;
+use GouveaTech\Authentication\Contract\AuthenticationContextResolverInterface;
 use GouveaTech\Authentication\Exception\AuthenticationServiceUnavailableException;
 use GouveaTech\Authentication\Identity\AuthenticatedIdentity;
 use GouveaTech\Core\Container\Container;
@@ -26,6 +27,7 @@ final class AuthenticationMiddleware implements MiddlewareInterface
         private readonly ResponseFactoryInterface $responses,
         private readonly StreamFactoryInterface $streams,
         private readonly SessionConfiguration $sessionConfiguration,
+        private readonly AuthenticationContextResolverInterface $contextResolver,
     ) {
     }
 
@@ -46,7 +48,8 @@ final class AuthenticationMiddleware implements MiddlewareInterface
             if (!$authentication instanceof AuthenticationServiceInterface) {
                 return $this->response(503, 'Authentication is temporarily unavailable.');
             }
-            $identity = $authentication->currentIdentity($session);
+            $expectedContext = $this->contextResolver->resolveContext($request);
+            $identity = $authentication->currentIdentity($session, $expectedContext);
         } catch (AuthenticationServiceUnavailableException) {
             return $this->response(503, 'Authentication is temporarily unavailable.');
         } catch (Throwable) {

@@ -28,6 +28,7 @@ The application supplies its own user provider and a shared, atomic rate limiter
 
 ```php
 use GouveaTech\Authentication\Config\AuthenticationConfiguration;
+use GouveaTech\Authentication\Contract\AuthenticationContextResolverInterface;
 use GouveaTech\Authentication\Contract\AuthenticationRateLimiterInterface;
 use GouveaTech\Authentication\Contract\UserProviderInterface;
 use GouveaTech\Authentication\Provider\AuthenticationServiceProvider;
@@ -41,6 +42,7 @@ $container = $app->container();
 // Bind application-owned adapters before boot. Load this secret from secure configuration.
 $container->instance(UserProviderInterface::class, $userProvider);
 $container->instance(AuthenticationRateLimiterInterface::class, $rateLimiter);
+$container->instance(AuthenticationContextResolverInterface::class, $contextResolver);
 
 $sessionConfiguration = new SessionConfiguration(); // Secure, HttpOnly, SameSite=Lax by default.
 $app->registerProvider(new SessionServiceProvider($sessionConfiguration));
@@ -83,7 +85,7 @@ $login = static function (ServerRequestInterface $request) use ($container, $res
 };
 ```
 
-On successful login the service regenerates the session ID before storing a small scalar identity record. `currentIdentity()` and `currentUser()` reload the user and compare subject, identifier, context, enabled state, and credential version. `logout()` invalidates the whole session. The protected-route middleware checks for the configured Session cookie before opening a lazy session and adds only the immutable identity to the PSR-7 request.
+On successful login the service regenerates the session ID before storing a small scalar identity record. `currentIdentity($session, $expectedContext)` and `currentUser($session, $expectedContext)` require the active trusted context, reload the user, and compare subject, identifier, context, enabled state, and credential version. A context mismatch invalidates the session before any user lookup. `logout()` invalidates the whole session. The protected-route middleware checks for the configured Session cookie before opening a lazy session, resolves context through `AuthenticationContextResolverInterface`, and adds only the immutable identity to the PSR-7 request. The resolver must use trusted routing/application state; do not trust a tenant ID supplied directly in an untrusted request header.
 
 Attach the middleware to protected routes, using the same `SessionConfiguration` that was registered with the Session provider:
 
@@ -98,6 +100,7 @@ $authenticationMiddleware = new AuthenticationMiddleware(
     $container->get(ResponseFactoryInterface::class),
     $container->get(StreamFactoryInterface::class),
     $sessionConfiguration,
+    $contextResolver, // Trusted application context; never resolve tenants from raw headers.
 );
 $router->get('/account', static function (ServerRequestInterface $request) use ($responses) {
     $identity = $request->getAttribute(AuthenticatedIdentity::REQUEST_ATTRIBUTE);
@@ -127,11 +130,15 @@ Implement `AuthenticatableInterface` with a stable subject namespace, opaque ide
 - `updatePasswordHash()` stores a stronger hash after successful verification without changing the credential version.
 - `replacePassword()` atomically stores the new password and advances the credential version. This invalidates sessions carrying the old version.
 
+Both writes use compare-and-swap against `expectedVersion`. `updatePasswordHash()` must leave the version unchanged and return `false` if the row changed after it was loaded. `replacePassword()` must atomically compare the version, write the hash, and advance the version; it returns `false` on conflict. A conflict prevents a stale login rehash or competing reset from overwriting a newer password.
+
 The package does not define a user schema, database adapter, canonical login field, or account-state policy beyond the `authenticationEnabled()` contract. A consumer must use parameterized queries and apply tenant ownership in every read and write.
 
 ### Passwords and session identity
 
-The default verifier adapts `GouveaTech\Security\Password\PasswordHasher` and `TokenGenerator`. It uses the runtime's `PASSWORD_DEFAULT`, verifies a dummy hash for unknown accounts, and checks for rehash only after a correct password. Empty passwords and values above 4096 bytes are rejected by the default hasher adapter. Password length, breached-password checks, and other account policy remain the application's responsibility.
+The default verifier adapts `GouveaTech\Security\Password\PasswordHasher` and `TokenGenerator`. It uses the runtime's `PASSWORD_DEFAULT`, verifies a dummy hash for unknown accounts, and checks for rehash only after a correct password. Empty passwords and NUL bytes are rejected. The accepted byte limit follows the active algorithm: bcrypt accepts at most 72 bytes; Argon2id accepts at most 4096 bytes. Length is measured in bytes, not characters. Invalid login values return the normal rejected-credentials result; password creation rejects them before storage or token consumption. Password length, breached-password checks, and other account policy remain the application's responsibility.
+
+Do not pre-hash passwords in application code. Existing bcrypt hashes cannot reveal whether the original password was longer than 72 bytes; if a consumer previously accepted longer passwords, require affected users to reset them rather than assuming the stored hash represents the complete password. New bcrypt hashes through this verifier never accept input that bcrypt would silently truncate.
 
 The session contains only `subject`, `identifier`, `context`, and `version`; password hashes and full user records are never stored there. Identity state is passed per request; the library has no shared static current-user state. Do not serialize authentication configuration or include identity objects, credentials, token values, or exception traces in public responses or unredacted logs.
 
@@ -146,22 +153,26 @@ Authentication does not enforce CSRF policy itself. Consumers must protect login
 Bind `PasswordResetTokenStoreInterface` and `PasswordRecoveryDeliveryInterface` before resolving `PasswordRecoveryServiceInterface`.
 
 - `request()` returns no account-existence result. Applications must also return the same public response for known and unknown identifiers.
+- `PasswordResetTokenStoreInterface::issue()` must atomically replace/revoke all pending tokens for an account across credential versions so at most one remains valid. `findValid()` is a non-consuming lookup for identity-based rate limiting; `consume()` must atomically consume the still-valid digest once. `revokeToken()` removes only one failed delivery's digest, while `revokeFor()` removes tokens for the exact credential version. Use transactions or equivalent atomic storage operations.
 - Tokens contain 32 random bytes, are delivered only to the consumer adapter, and the store receives only a SHA-256 digest.
-- The token store must atomically consume a digest only once and only while `expiresAt > now`; it must enforce the requested context and support revocation by identity.
 - Delivery adapters must enqueue quickly and must never log, persist, or include the raw token in an exception message. Do not synchronously contact a remote mail server from the public recovery request; that can expose account existence through timing. Send recovery links only through a protected, trusted channel; do not put tokens in application logs.
+- Storage or delivery failures for an existing account are reported internally while `request()` preserves the same public `void` result as an unknown account. The default `AuthenticationIncidentReporterInterface` writes only operation and exception class names to PHP's configured error log. A custom reporter must use a restricted diagnostic channel and must not log exception messages, traces, passwords, identifiers, tokens, or whole identity objects. If both the configured reporter and `error_log` fail, the public result remains uniform but internal diagnostic delivery cannot be guaranteed.
 - Password replacement advances the provider's credential version. Revalidation then revokes all sessions carrying an older version.
 
 The default recovery lifetime is one hour and may be configured between 60 seconds and seven days. There is no built-in email, database, or token-store implementation.
 
 ### Rate limiting
 
-`AuthenticationRateLimiterInterface::acquire()` must atomically enforce a bounded attempt policy; `reset()` clears the bucket after successful login. Keys are HMAC-SHA-256 pseudonyms derived from the configured secret and purpose/context/input, not raw identifiers or recovery tokens. The secret must be at least 32 random bytes, kept outside source control, excluded from logs, and rotated through an application-specific process.
+`AuthenticationRateLimiterInterface::acquire()` must atomically enforce a bounded attempt policy. Login first acquires a bucket for the submitted identifier, then another for the resolved identity (`subject`, canonical identifier, and context); successful login resets both. Recovery requests acquire an input bucket before lookup and a resolved-identity bucket after lookup. Reset completion acquires a token-input bucket and, after non-consuming token lookup, an identity bucket. Unknown or invalid identities use a shared unresolved bucket within the purpose and context. These operations close alias-based bypasses but require limiter storage to be atomic across application nodes.
+
+Keys are HMAC-SHA-256 pseudonyms derived from the configured secret and purpose/context/identity, not raw identifiers or recovery tokens. Raw input normalization trims Unicode whitespace and applies NFKC and Unicode case folding when the relevant PHP extensions are available; resolved-identity buckets remain the alias control when those extensions are absent. The key must be at least 32 random bytes, kept outside source control, excluded from logs, and rotated through an application-specific process. Ordinary dumps redact it and it cannot be serialized or cloned. This does not protect against reflection, process-memory inspection, or debuggers with runtime-internal access.
 
 The package intentionally has no permissive no-op limiter. Use shared atomic storage for multiple application nodes; an unavailable limiter fails authentication closed. The consumer remains responsible for deriving client IP only from trusted proxy configuration and for adding any separate IP or tenant quotas.
 
 ## Compatibility and limitations
 
 - PHP `>=8.1 <8.6`; CI targets PHP 8.1–8.5 on Ubuntu and Windows.
+- PHP 8.2+ redacts parameters marked `#[\SensitiveParameter]` in stack traces; PHP 8.1 ignores the attribute. Apply it to sensitive parameters in concrete user, limiter, token-store, and delivery adapters too. On PHP 8.1, configure `zend.exception_ignore_args=On` in production. Never log throwable messages/traces or dump, print, or serialize objects containing authentication data.
 - Authorization, roles, permissions, OAuth, social login, MFA, password policy, account schema, persistence adapters, email delivery, and rate-limiter storage are outside this package.
 - Tenant isolation depends on the consumer's provider and storage adapters honoring the context on every lookup and write. A context string is an identifier, not proof of tenant access.
 - Session invalidation after password change depends on the provider atomically advancing the credential version and on each request revalidating it.

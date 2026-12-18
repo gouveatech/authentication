@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace GouveaTech\Authentication\Tests\Support;
 
 use GouveaTech\Authentication\Contract\AuthenticationRateLimiterInterface;
+use GouveaTech\Authentication\Contract\AuthenticationIncidentReporterInterface;
+use GouveaTech\Authentication\Contract\AuthenticationContextResolverInterface;
 use GouveaTech\Authentication\Contract\AuthenticatableInterface;
 use GouveaTech\Authentication\Contract\CredentialVerifierInterface;
 use GouveaTech\Authentication\Contract\PasswordRecoveryDeliveryInterface;
@@ -12,6 +14,8 @@ use GouveaTech\Authentication\Contract\PasswordResetTokenStoreInterface;
 use GouveaTech\Authentication\Contract\UserProviderInterface;
 use GouveaTech\Authentication\Identity\AuthenticatedIdentity;
 use GouveaTech\Session\Contract\SessionManagerInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use Throwable;
 
 final class TestUser implements AuthenticatableInterface
 {
@@ -65,6 +69,8 @@ final class TestUserProvider implements UserProviderInterface
 
     public int $credentialLookups = 0;
 
+    public int $identityLookups = 0;
+
     public int $rehashUpdates = 0;
 
     public function add(TestUser $user, ?string $login = null): void
@@ -72,7 +78,7 @@ final class TestUserProvider implements UserProviderInterface
         $this->users[$login ?? $user->id] = $user;
     }
 
-    public function retrieveByCredentials(string $identifier, string $context): ?AuthenticatableInterface
+    public function retrieveByCredentials(#[\SensitiveParameter] string $identifier, string $context): ?AuthenticatableInterface
     {
         $this->credentialLookups++;
         if ($this->fail) {
@@ -84,6 +90,7 @@ final class TestUserProvider implements UserProviderInterface
 
     public function retrieveByIdentity(AuthenticatedIdentity $identity): ?AuthenticatableInterface
     {
+        $this->identityLookups++;
         if ($this->fail) {
             throw new \RuntimeException('private provider detail');
         }
@@ -98,22 +105,54 @@ final class TestUserProvider implements UserProviderInterface
         return null;
     }
 
-    public function updatePasswordHash(AuthenticatableInterface $user, string $passwordHash): void
+    public function updatePasswordHash(
+        AuthenticatableInterface $user,
+        #[\SensitiveParameter] string $passwordHash,
+        #[\SensitiveParameter] string $expectedVersion,
+    ): bool
     {
         if (!$user instanceof TestUser) {
             throw new \RuntimeException('Unknown test user.');
+        }
+        $stored = $this->storedUser($user);
+        if ($stored === null || $stored->version !== $expectedVersion) {
+            return false;
         }
         $this->rehashUpdates++;
-        $user->passwordHash = $passwordHash;
+        $stored->passwordHash = $passwordHash;
+        return true;
     }
 
-    public function replacePassword(AuthenticatableInterface $user, string $passwordHash): void
+    public function replacePassword(
+        AuthenticatableInterface $user,
+        #[\SensitiveParameter] string $passwordHash,
+        #[\SensitiveParameter] string $expectedVersion,
+    ): bool
     {
         if (!$user instanceof TestUser) {
             throw new \RuntimeException('Unknown test user.');
         }
-        $user->passwordHash = $passwordHash;
-        $user->version = (string) ((int) $user->version + 1);
+        $stored = $this->storedUser($user);
+        if ($stored === null || $stored->version !== $expectedVersion) {
+            return false;
+        }
+        $stored->passwordHash = $passwordHash;
+        $stored->version = (string) ((int) $stored->version + 1);
+        return true;
+    }
+
+    private function storedUser(TestUser $user): ?TestUser
+    {
+        foreach ($this->users as $candidate) {
+            if ($candidate->subject === $user->subject
+                && $candidate->id === $user->id
+                && $candidate->context === $user->context
+            ) {
+                return $candidate;
+            }
+        }
+
+        return null;
     }
 }
 
@@ -131,7 +170,7 @@ final class TestRateLimiter implements AuthenticationRateLimiterInterface
 
     public bool $failReset = false;
 
-    public function acquire(string $bucket): bool
+    public function acquire(#[\SensitiveParameter] string $bucket): bool
     {
         if ($this->fail) {
             throw new \RuntimeException('private limiter detail');
@@ -140,7 +179,7 @@ final class TestRateLimiter implements AuthenticationRateLimiterInterface
         return $this->allowed;
     }
 
-    public function reset(string $bucket): void
+    public function reset(#[\SensitiveParameter] string $bucket): void
     {
         if ($this->fail || $this->failReset) {
             throw new \RuntimeException('private limiter detail');
@@ -260,15 +299,41 @@ final class TestResetStore implements PasswordResetTokenStoreInterface
 
     public bool $fail = false;
 
-    public function issue(AuthenticatedIdentity $identity, string $tokenDigest, int $expiresAt): void
+    public bool $suspendAfterConsume = false;
+
+    public function issue(
+        AuthenticatedIdentity $identity,
+        #[\SensitiveParameter] string $tokenDigest,
+        int $expiresAt,
+    ): void
     {
         if ($this->fail) {
             throw new \RuntimeException('private token storage detail');
         }
+        $this->revokePendingForAccount($identity);
         $this->records[$tokenDigest] = ['identity' => $identity, 'expiresAt' => $expiresAt];
     }
 
-    public function consume(string $tokenDigest, int $now, string $expectedContext): ?AuthenticatedIdentity
+    public function findValid(
+        #[\SensitiveParameter] string $tokenDigest,
+        int $now,
+        string $expectedContext,
+    ): ?AuthenticatedIdentity {
+        if ($this->fail) {
+            throw new \RuntimeException('private token storage detail');
+        }
+        $record = $this->records[$tokenDigest] ?? null;
+        if ($record === null || $record['expiresAt'] <= $now || $record['identity']->context !== $expectedContext) {
+            return null;
+        }
+        return $record['identity'];
+    }
+
+    public function consume(
+        #[\SensitiveParameter] string $tokenDigest,
+        int $now,
+        string $expectedContext,
+    ): ?AuthenticatedIdentity
     {
         if ($this->fail) {
             throw new \RuntimeException('private token storage detail');
@@ -278,6 +343,9 @@ final class TestResetStore implements PasswordResetTokenStoreInterface
             return null;
         }
         unset($this->records[$tokenDigest]);
+        if ($this->suspendAfterConsume && \Fiber::getCurrent() !== null) {
+            \Fiber::suspend('token-consumed');
+        }
         return $record['identity'];
     }
 
@@ -286,6 +354,27 @@ final class TestResetStore implements PasswordResetTokenStoreInterface
         if ($this->fail) {
             throw new \RuntimeException('private token storage detail');
         }
+        foreach ($this->records as $digest => $record) {
+            if ($record['identity']->subject === $identity->subject
+                && $record['identity']->identifier === $identity->identifier
+                && $record['identity']->context === $identity->context
+                && $record['identity']->version === $identity->version
+            ) {
+                unset($this->records[$digest]);
+            }
+        }
+    }
+
+    public function revokeToken(#[\SensitiveParameter] string $tokenDigest): void
+    {
+        if ($this->fail) {
+            throw new \RuntimeException('private token storage detail');
+        }
+        unset($this->records[$tokenDigest]);
+    }
+
+    private function revokePendingForAccount(AuthenticatedIdentity $identity): void
+    {
         foreach ($this->records as $digest => $record) {
             if ($record['identity']->subject === $identity->subject
                 && $record['identity']->identifier === $identity->identifier
@@ -304,8 +393,15 @@ final class TestDelivery implements PasswordRecoveryDeliveryInterface
 
     public bool $fail = false;
 
-    public function enqueue(AuthenticatableInterface $user, string $token, int $expiresAt): void
+    public string $lastAttemptedToken = '';
+
+    public function enqueue(
+        AuthenticatableInterface $user,
+        #[\SensitiveParameter] string $token,
+        int $expiresAt,
+    ): void
     {
+        $this->lastAttemptedToken = $token;
         if ($this->fail) {
             throw new \RuntimeException('private delivery detail');
         }
@@ -319,23 +415,56 @@ final class AlwaysRehashVerifier implements CredentialVerifierInterface
     {
     }
 
-    public function hash(string $password): string
+    public function isValidPassword(#[\SensitiveParameter] string $password): bool
+    {
+        return $password !== '' && strlen($password) <= 72 && !str_contains($password, "\0");
+    }
+
+    public function hash(#[\SensitiveParameter] string $password): string
     {
         return $this->hasher->hash($password);
     }
 
-    public function verify(string $password, string $passwordHash): bool
+    public function verify(#[\SensitiveParameter] string $password, #[\SensitiveParameter] string $passwordHash): bool
     {
         return $this->hasher->verify($password, $passwordHash);
     }
 
-    public function needsRehash(string $passwordHash): bool
+    public function needsRehash(#[\SensitiveParameter] string $passwordHash): bool
     {
         return true;
     }
 
-    public function verifyUnknown(string $password): bool
+    public function verifyUnknown(#[\SensitiveParameter] string $password): bool
     {
         return false;
+    }
+}
+
+final class TestIncidentReporter implements AuthenticationIncidentReporterInterface
+{
+    /** @var list<array{operation: string, failure: Throwable}> */
+    public array $reported = [];
+
+    public bool $fail = false;
+
+    public function report(string $operation, #[\SensitiveParameter] Throwable $failure): void
+    {
+        if ($this->fail) {
+            throw new \RuntimeException('private diagnostics detail');
+        }
+        $this->reported[] = ['operation' => $operation, 'failure' => $failure];
+    }
+}
+
+final class FixedAuthenticationContextResolver implements AuthenticationContextResolverInterface
+{
+    public function __construct(public string $context = 'default')
+    {
+    }
+
+    public function resolveContext(ServerRequestInterface $request): string
+    {
+        return $this->context;
     }
 }

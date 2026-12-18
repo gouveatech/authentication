@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use GouveaTech\Authentication\Config\AuthenticationConfiguration;
 use GouveaTech\Authentication\Contract\AuthenticationRateLimiterInterface;
+use GouveaTech\Authentication\Contract\AuthenticationContextResolverInterface;
 use GouveaTech\Authentication\Contract\AuthenticationServiceInterface;
 use GouveaTech\Authentication\Contract\AuthenticatableInterface;
 use GouveaTech\Authentication\Contract\UserProviderInterface;
@@ -74,7 +75,7 @@ final class DemoRateLimiter implements AuthenticationRateLimiterInterface
     /** @var array<string, int> */
     private array $attempts = [];
 
-    public function acquire(string $bucket): bool
+    public function acquire(#[\SensitiveParameter] string $bucket): bool
     {
         $current = $this->attempts[$bucket] ?? 0;
         if ($current >= 5) {
@@ -84,7 +85,7 @@ final class DemoRateLimiter implements AuthenticationRateLimiterInterface
         return true;
     }
 
-    public function reset(string $bucket): void
+    public function reset(#[\SensitiveParameter] string $bucket): void
     {
         unset($this->attempts[$bucket]);
     }
@@ -280,7 +281,7 @@ final class DemoUserProvider implements UserProviderInterface
     {
     }
 
-    public function retrieveByCredentials(string $identifier, string $context): ?AuthenticatableInterface
+    public function retrieveByCredentials(#[\SensitiveParameter] string $identifier, string $context): ?AuthenticatableInterface
     {
         return $identifier === 'demo@example.test' && $context === 'default' ? $this->user : null;
     }
@@ -290,14 +291,33 @@ final class DemoUserProvider implements UserProviderInterface
         return $identity->matches($this->user) ? $this->user : null;
     }
 
-    public function updatePasswordHash(AuthenticatableInterface $user, string $passwordHash): void
+    public function updatePasswordHash(
+        AuthenticatableInterface $user,
+        #[\SensitiveParameter] string $passwordHash,
+        #[\SensitiveParameter] string $expectedVersion,
+    ): bool
     {
         // This demo user is immutable; production providers persist the new hash.
+        return false;
     }
 
-    public function replacePassword(AuthenticatableInterface $user, string $passwordHash): void
+    public function replacePassword(
+        AuthenticatableInterface $user,
+        #[\SensitiveParameter] string $passwordHash,
+        #[\SensitiveParameter] string $expectedVersion,
+    ): bool
     {
         // This demo user is immutable; production providers atomically update the hash and version.
+        return false;
+    }
+}
+
+/** A single-context demo resolves from application configuration, never from request headers. */
+final class DemoAuthenticationContextResolver implements AuthenticationContextResolverInterface
+{
+    public function resolveContext(ServerRequestInterface $request): string
+    {
+        return 'default';
     }
 }
 
@@ -326,6 +346,7 @@ $httpProvider = new HttpServiceProvider(
             $responseFactory,
             $streamFactory,
             $sessionConfiguration,
+            new DemoAuthenticationContextResolver(),
         );
 
         $router->get('/csrf', static function (ServerRequestInterface $request) use ($responses) {

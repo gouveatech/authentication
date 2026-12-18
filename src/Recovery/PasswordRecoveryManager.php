@@ -6,6 +6,7 @@ namespace GouveaTech\Authentication\Recovery;
 
 use Closure;
 use GouveaTech\Authentication\Config\AuthenticationConfiguration;
+use GouveaTech\Authentication\Contract\AuthenticationIncidentReporterInterface;
 use GouveaTech\Authentication\Contract\AuthenticationRateLimiterInterface;
 use GouveaTech\Authentication\Contract\AuthenticatableInterface;
 use GouveaTech\Authentication\Contract\CredentialVerifierInterface;
@@ -31,10 +32,11 @@ final class PasswordRecoveryManager implements PasswordRecoveryServiceInterface
         private readonly TokenGenerator $tokenGenerator,
         private readonly ClockInterface $clock,
         private readonly AuthenticationConfiguration $configuration,
+        private readonly AuthenticationIncidentReporterInterface $incidents,
     ) {
     }
 
-    public function request(string $identifier, string $context = 'default'): void
+    public function request(#[\SensitiveParameter] string $identifier, string $context = 'default'): void
     {
         self::assertContext($context);
         $bucketValue = strlen($identifier) <= 1024 ? $identifier : 'oversize:' . hash('sha256', $identifier);
@@ -43,21 +45,31 @@ final class PasswordRecoveryManager implements PasswordRecoveryServiceInterface
             return;
         }
 
-        // Do the same password-hash verification work for every lookup outcome.
+        // Keep a common password-hash operation before user lookup.
         $this->callBoolean(fn (): bool => $this->credentials->verifyUnknown('recovery-timing-placeholder'));
         if (trim($identifier) === '' || strlen($identifier) > 1024) {
             return;
         }
-        $user = $this->callUser(fn (): ?AuthenticatableInterface => $this->users->retrieveByCredentials($identifier, $context));
-        if ($user === null
-            || !$this->callBoolean(fn (): bool => $user->authenticationEnabled())
-            || $this->callString(fn (): string => $user->authenticationContext()) !== $context
-        ) {
-            return;
-        }
 
         try {
+            $user = $this->callUser(fn (): ?AuthenticatableInterface => $this->users->retrieveByCredentials($identifier, $context));
+            if ($user === null) {
+                $this->callBoolean(fn (): bool => $this->limiter->acquire(
+                    $this->configuration->unresolvedIdentityRateLimitBucket('recovery-request', $context),
+                ));
+                return;
+            }
             $identity = AuthenticatedIdentity::fromUser($user);
+            $identityBucket = $this->configuration->identityRateLimitBucket('recovery-request', $identity);
+            if (!$this->callBoolean(fn (): bool => $this->limiter->acquire($identityBucket))) {
+                return;
+            }
+            if (!$this->callBoolean(fn (): bool => $user->authenticationEnabled())
+                || $this->callString(fn (): string => $user->authenticationContext()) !== $context
+            ) {
+                return;
+            }
+
             $token = $this->tokenGenerator->urlSafe();
             $now = $this->currentTime();
             if ($now > PHP_INT_MAX - $this->configuration->recoveryTokenLifetimeSeconds) {
@@ -67,7 +79,8 @@ final class PasswordRecoveryManager implements PasswordRecoveryServiceInterface
             $digest = hash('sha256', $token);
             $this->tokens->issue($identity, $digest, $expiresAt);
         } catch (Throwable $failure) {
-            throw new AuthenticationServiceUnavailableException([$failure]);
+            $this->reportIncident('password-recovery.request', $failure);
+            return;
         }
 
         try {
@@ -75,33 +88,45 @@ final class PasswordRecoveryManager implements PasswordRecoveryServiceInterface
         } catch (Throwable $deliveryFailure) {
             $causes = [$deliveryFailure];
             try {
-                $this->tokens->revokeFor($identity);
+                $this->tokens->revokeToken($digest);
             } catch (Throwable $revokeFailure) {
                 $causes[] = $revokeFailure;
             }
-            throw new AuthenticationServiceUnavailableException($causes);
+            $this->reportIncident(
+                'password-recovery.delivery',
+                new AuthenticationServiceUnavailableException($causes),
+            );
         }
     }
 
-    public function complete(string $token, string $newPassword, string $context = 'default'): bool
-    {
+    public function complete(
+        #[\SensitiveParameter] string $token,
+        #[\SensitiveParameter] string $newPassword,
+        string $context = 'default',
+    ): bool {
         self::assertContext($context);
         $tokenIsBounded = strlen($token) <= 1024;
         $digest = hash('sha256', substr($token, 0, 1024));
         $bucketValue = $tokenIsBounded ? $digest : 'oversize:' . $digest;
-        $bucket = $this->configuration->rateLimitBucket('recovery-complete', $context, $bucketValue);
-        if (!$this->callBoolean(fn (): bool => $this->limiter->acquire($bucket))) {
+        $tokenBucket = $this->configuration->rateLimitBucket('recovery-complete', $context, $bucketValue);
+        if (!$this->callBoolean(fn (): bool => $this->limiter->acquire($tokenBucket))) {
             return false;
         }
-        if ($newPassword === '' || strlen($newPassword) > 4096 || strlen($token) !== 43
+        if (strlen($token) !== 43
             || preg_match('/\A[A-Za-z0-9_-]{43}\z/D', $token) !== 1
+            || !$this->callBoolean(fn (): bool => $this->credentials->isValidPassword($newPassword))
         ) {
             return false;
         }
 
         $now = $this->currentTime();
-        $identity = $this->callIdentity(fn (): ?AuthenticatedIdentity => $this->tokens->consume($digest, $now, $context));
+        $identity = $this->callIdentity(fn (): ?AuthenticatedIdentity => $this->tokens->findValid($digest, $now, $context));
         if ($identity === null || $identity->context !== $context) {
+            return false;
+        }
+
+        $identityBucket = $this->configuration->identityRateLimitBucket('recovery-complete', $identity);
+        if (!$this->callBoolean(fn (): bool => $this->limiter->acquire($identityBucket))) {
             return false;
         }
 
@@ -113,16 +138,25 @@ final class PasswordRecoveryManager implements PasswordRecoveryServiceInterface
             return false;
         }
 
+        // Validate and hash before consuming the one-use token so a hash failure is retryable.
         $newHash = $this->callString(fn (): string => $this->credentials->hash($newPassword));
-        // Revoke any parallel reset tokens before changing the credential. The current token is already consumed.
+        $consumedIdentity = $this->callIdentity(
+            fn (): ?AuthenticatedIdentity => $this->tokens->consume($digest, $now, $context),
+        );
+        if ($consumedIdentity === null
+            || $identity->toSessionValue() !== $consumedIdentity->toSessionValue()
+        ) {
+            return false;
+        }
+
+        // The provider's version compare-and-swap is the final concurrency guard.
         $this->callVoid(function () use ($identity): void {
             $this->tokens->revokeFor($identity);
         });
-        $this->callVoid(function () use ($user, $newHash): void {
-            $this->users->replacePassword($user, $newHash);
-        });
 
-        return true;
+        return $this->callBoolean(function () use ($user, $newHash, $identity): bool {
+            return $this->users->replacePassword($user, $newHash, $identity->version);
+        });
     }
 
     private function callBoolean(Closure $operation): bool
@@ -194,6 +228,39 @@ final class PasswordRecoveryManager implements PasswordRecoveryServiceInterface
             ]);
         }
         return $now;
+    }
+
+    private function reportIncident(string $operation, #[\SensitiveParameter] Throwable $failure): void
+    {
+        try {
+            $this->incidents->report($operation, $failure);
+        } catch (Throwable $reportingFailure) {
+            $message = sprintf(
+                '[GouveaTech Authentication] protected diagnostics failed for %s (%s; reporter %s).',
+                preg_match('/\A[a-z0-9._-]{1,80}\z/D', $operation) === 1 ? $operation : 'unknown-operation',
+                self::safeFailureClasses($failure),
+                $reportingFailure::class,
+            );
+            try {
+                error_log($message);
+            } catch (Throwable) {
+                // Preserve the uniform public result if the emergency channel is also unavailable.
+            }
+        }
+    }
+
+    private static function safeFailureClasses(Throwable $failure): string
+    {
+        $classes = [$failure::class];
+        if ($failure instanceof AuthenticationServiceUnavailableException) {
+            foreach ($failure->causes() as $cause) {
+                $classes[] = $cause::class;
+            }
+        } elseif ($failure->getPrevious() !== null) {
+            $classes[] = $failure->getPrevious()::class;
+        }
+
+        return implode(',', array_slice($classes, 0, 8));
     }
 
     private function call(Closure $operation): mixed
