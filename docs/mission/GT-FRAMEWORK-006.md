@@ -1,9 +1,9 @@
 # GT-FRAMEWORK-006 — Authentication
 
-> **Retomada — feito e provado:** autenticação, sessão, middleware, recuperação, portas e demo em PHP 8.5.
+> **Retomada — feito e provado:** autenticação, sessão, middleware, recuperação e demo; CI do candidato aprovada em 11/11 jobs.
 > **Decisões:** adapters de usuário, rate limit, reset e entrega pertencem ao consumidor; sem schema compartilhado.
-> **Bloqueio:** CI remota ainda não executada; candidato ainda não publicado.
-> **Próximo passo:** auditar metadados, commitar e enviar normalmente; aguardar os 11 jobs de CI e atualizar este relatório.
+> **Bloqueio:** nenhum para entregar o candidato à auditoria independente; esta missão não inclui release nem Packagist.
+> **Próximo passo:** publicar esta atualização documental, aguardar sua CI e liberar a reserva.
 
 ## Escopo
 
@@ -46,8 +46,8 @@ Ambiente executado: Windows, PHP 8.5.13, Composer 2.9.5.
 | PHPStan | Sem erros |
 | `composer audit --locked` | Nenhum advisory reportado |
 | Demo Core + HTTP + Session + Security + CSRF | Aprovada |
-| GouveaTech Code Audit 1.1.0 (`scan --changed`) | 38 arquivos, 0 achados |
-| PHP 8.1–8.4, Ubuntu/Windows | Pendente CI remota |
+| GouveaTech Code Audit 1.1.0 (`scan --changed`) | 39 arquivos, 0 achados |
+| CI remota do candidato | 11/11 jobs aprovados; PHP 8.1–8.5 em Ubuntu e Windows, mais Code Audit |
 
 ## Limitações e responsabilidades do consumidor
 
@@ -59,11 +59,11 @@ Ambiente executado: Windows, PHP 8.5.13, Composer 2.9.5.
 
 ## Publicação e CI
 
-- SHA funcional: pendente do commit inicial.
-- Push para `main`: pendente.
-- CI completa (PHP 8.1–8.5 em Ubuntu/Windows + Code Audit): pendente.
+- SHA funcional: `cdac15d68a772d010cc6449d471d4ee4e26fc580`.
+- Push normal para `main`: concluído.
+- CI completa do candidato: aprovada, 11/11 jobs; [execução 50397442914](https://github.com/gouveatech/authentication/actions/runs/50397442914).
 - Nenhuma tag, release ou publicação Packagist será criada nesta missão.
 
 ## Estado
 
-Candidato local em homologação final; aguardando push normal e CI remota integral antes da entrega à auditoria independente.
+Candidato funcional publicado em `main`, com verificações locais e CI integral aprovadas; pronto para auditoria independente. Esta atualização documental ainda será publicada e validada pela CI.
