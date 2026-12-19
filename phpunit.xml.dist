@@ -4,6 +4,9 @@
          bootstrap="tests/bootstrap.php"
          colors="true"
          cacheDirectory=".phpunit.cache">
+    <php>
+        <ini name="zend.exception_ignore_args" value="0" />
+    </php>
     <testsuites>
         <testsuite name="GouveaTech Authentication">
             <directory>tests</directory>
