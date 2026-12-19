@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [0.1.1] - 2026-12-19
 
 - Adds configurable authentication-failure responders while keeping the existing five-argument middleware constructor valid.
 - Uses a safe, non-cacheable local login redirect for missing or stale session identities by default; HTTP challenge responses require an explicitly configured scheme and `WWW-Authenticate` challenge.
