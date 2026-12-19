@@ -11,6 +11,7 @@ use GouveaTech\Authentication\Contract\AuthenticationRateLimiterInterface;
 use GouveaTech\Authentication\Contract\CredentialVerifierInterface;
 use GouveaTech\Authentication\Exception\AuthenticationServiceUnavailableException;
 use GouveaTech\Authentication\Recovery\PasswordRecoveryManager;
+use GouveaTech\Authentication\Tests\Support\FailingIdentityWriteSessionStore;
 use GouveaTech\Authentication\Tests\Support\TestClock;
 use GouveaTech\Authentication\Tests\Support\TestDelivery;
 use GouveaTech\Authentication\Tests\Support\TestIncidentReporter;
@@ -21,7 +22,10 @@ use GouveaTech\Authentication\Tests\Support\TestUser;
 use GouveaTech\Authentication\Tests\Support\TestUserProvider;
 use GouveaTech\Security\Password\PasswordHasher;
 use GouveaTech\Security\Token\TokenGenerator;
+use GouveaTech\Session\Clock\SystemClock;
+use GouveaTech\Session\Config\SessionConfiguration;
 use GouveaTech\Session\Contract\ClockInterface;
+use GouveaTech\Session\SessionManager;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Throwable;
@@ -82,6 +86,70 @@ final class AdapterFailureTraceRedactionTest extends TestCase
             self::assertNotEmpty($failure->causes());
             $this->assertNoSensitiveTraceValues($failure, [$identifier, $password, $context]);
         }
+    }
+
+    public function testRealSessionManagerIdentityWriteFailureIsSanitizedAndFailsClosed(): void
+    {
+        $this->requirePhp82();
+        $fixture = $this->fixtures();
+        $loginIdentifier = 'SENTINEL_LOGIN_SESSION_WRITE';
+        $accountIdentifier = 'SENTINEL_ACCOUNT_SESSION_WRITE';
+        $context = 'SENTINEL_TENANT_SESSION_WRITE';
+        $version = 'SENTINEL_VERSION_SESSION_WRITE';
+        $subject = 'sentinel.subject-session-write';
+        $password = 'SENTINEL_PASSWORD_SESSION_WRITE';
+        $user = $fixture['user'];
+        $user->passwordHash = (new PasswordHasher())->hash($password);
+        $user->id = $accountIdentifier;
+        $user->context = $context;
+        $user->version = $version;
+        $user->subject = $subject;
+        $fixture['users']->add($user, $loginIdentifier);
+
+        $store = new FailingIdentityWriteSessionStore();
+        $session = new SessionManager($store, new SessionConfiguration(), new SystemClock());
+        $session->start();
+
+        try {
+            $fixture['authentication']->authenticate($loginIdentifier, $password, $session, $context);
+            self::fail('A failed identity write must never authenticate the request.');
+        } catch (AuthenticationServiceUnavailableException $failure) {
+            self::assertTrue($store->identityWriteAttempted(), 'The failure must occur at the real SessionManager identity write.');
+            $sensitiveValues = [$loginIdentifier, $accountIdentifier, $context, $version, $subject, $password];
+            $this->assertNoSensitiveTraceValues($failure, $sensitiveValues);
+            self::assertSame('Authentication is temporarily unavailable.', $failure->getMessage());
+            $causes = $failure->causes();
+            self::assertCount(1, $causes);
+            $cause = $causes[0] ?? null;
+            self::assertInstanceOf(RuntimeException::class, $cause);
+            self::assertSame(
+                'Session identity write failed (GouveaTech\\Session\\Exception\\SessionStorageException).',
+                $cause->getMessage(),
+            );
+            self::assertNull($cause->getPrevious());
+
+            $this->assertPrintedSurfaceDoesNotContain(
+                static function () use ($failure): void { print_r($failure); },
+                $sensitiveValues,
+                'exception print_r',
+            );
+            $this->assertPrintedSurfaceDoesNotContain(
+                static function () use ($failure): void { var_dump($failure); },
+                $sensitiveValues,
+                'exception var_dump',
+            );
+            $this->assertPrintedSurfaceDoesNotContain(
+                static function () use ($failure): void { var_export($failure); },
+                $sensitiveValues,
+                'exception var_export',
+            );
+        }
+
+        self::assertTrue($store->identityWriteAttempted());
+        self::assertFalse($store->identityWasPersisted());
+        self::assertTrue($store->wasDestroyed(), 'The failed login must invalidate and destroy the session.');
+        self::assertTrue($session->isInvalidated());
+        self::assertFalse($session->isStarted());
     }
 
     public function testAuthenticateLimiterFailureRedactsDerivedBucket(): void

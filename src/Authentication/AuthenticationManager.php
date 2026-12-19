@@ -14,6 +14,7 @@ use GouveaTech\Authentication\Contract\UserProviderInterface;
 use GouveaTech\Authentication\Exception\AuthenticationServiceUnavailableException;
 use GouveaTech\Authentication\Identity\AuthenticatedIdentity;
 use GouveaTech\Session\Contract\SessionManagerInterface;
+use RuntimeException;
 use Throwable;
 
 /** Stateless authentication operations; all mutable identity is passed through the request session. */
@@ -92,7 +93,7 @@ final class AuthenticationManager implements AuthenticationServiceInterface
 
         try {
             $session->regenerate();
-            $session->set($this->configuration->identitySessionKey, $identity->toSessionValue());
+            $this->writeIdentityToSession($session, $identity);
             $this->resetRateLimitBuckets($bucket, $identityBucket);
         } catch (Throwable $failure) {
             $causes = [$failure];
@@ -206,6 +207,18 @@ final class AuthenticationManager implements AuthenticationServiceInterface
             $this->limiter->reset($identityBucket);
         } catch (Throwable $failure) {
             throw self::serviceUnavailable($failure);
+        }
+    }
+
+    private function writeIdentityToSession(
+        #[\SensitiveParameter] SessionManagerInterface $session,
+        #[\SensitiveParameter] AuthenticatedIdentity $identity,
+    ): void {
+        try {
+            $session->set($this->configuration->identitySessionKey, $identity->toSessionValue());
+        } catch (Throwable $failure) {
+            // Session v0.1.0 includes set() arguments in its trace; never retain that raw exception.
+            throw new RuntimeException('Session identity write failed (' . $failure::class . ').');
         }
     }
 
