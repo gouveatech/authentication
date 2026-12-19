@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here.
 
-## [0.1.0] - Unreleased candidate
+## [0.1.0] - 2026-12-19
 
 - Added framework-agnostic authenticatable identity and user-provider contracts.
 - Added password hashing, verification, dummy verification for unknown accounts, and rehash support through GouveaTech Security.
@@ -14,5 +14,3 @@ All notable changes to this project are documented here.
 - Rejects passwords that would be truncated by the active algorithm, before recovery-token consumption.
 - Adds compare-and-swap password writes, identity-based rate limiting, and atomic single-pending-token issuance requirements.
 - Requires trusted tenant context for current identities and middleware, redacts sensitive trace arguments, protects rate-limit keys from ordinary object dumps, and keeps recovery infrastructure failures out of public results.
-
-This remains an implementation candidate pending focused independent re-audit and approval.

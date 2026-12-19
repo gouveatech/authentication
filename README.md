@@ -10,11 +10,11 @@ Session-backed authentication and password recovery for the GouveaTech PHP Frame
 - Core service provider; application-owned user and persistence adapters.
 - MIT license.
 
-This repository contains the `v0.1.0` implementation candidate. It has not been tagged or released.
+The first stable release is `v0.1.0`.
 
 ## Installation
 
-After the stable version is published, install it from Packagist:
+Install the stable package from Packagist:
 
 ```sh
 composer require gouveatech/authentication:^0.1.0

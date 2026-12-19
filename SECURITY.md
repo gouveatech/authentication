@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes are targeted at the latest approved stable release. This repository currently contains an unreleased `v0.1.0` candidate.
+Security fixes are targeted at the latest approved stable release. The first stable release is `v0.1.0`.
 
 ## Reporting a vulnerability
 
