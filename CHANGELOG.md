@@ -8,6 +8,11 @@ All notable changes to this project are documented here.
 - Uses a safe, non-cacheable local login redirect for missing or stale session identities by default; HTTP challenge responses require an explicitly configured scheme and `WWW-Authenticate` challenge.
 - Rejects challenge-less 401 responses, unsafe redirects, and unsupported responder statuses with a generic 503; failure bodies and unrelated headers are discarded.
 - Keeps authentication-service outages as generic, non-cacheable 503 responses.
+- Validates every `WWW-Authenticate` value from a custom responder against the RFC 9110 challenge grammar (balanced quoting, token68, no stray characters) and requires exactly one `realm` in each Basic challenge (RFC 7617); malformed challenges become a generic 503. The built-in `WwwAuthenticateResponder` and the middleware now agree on every realm the responder accepts, including non-ASCII realms.
+
+### Behavior change for v0.1.0 consumers
+
+Version 0.1.0 answered a missing or stale session with `401` and no `WWW-Authenticate`, which RFC 9110 section 11.6.1 does not allow. The default is now `303 Location: /login` with `Cache-Control: no-store`. Browser flows keep working; clients that treated the challenge-less `401` as an API signal will instead follow a redirect to the login page. API routes that need `401` must pass a `WwwAuthenticateResponder` (or a custom responder returning a valid challenge) as the optional sixth constructor argument. The five-argument constructor is unchanged.
 
 ## [0.1.0] - 2026-12-19
 

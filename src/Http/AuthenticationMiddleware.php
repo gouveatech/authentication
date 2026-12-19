@@ -8,6 +8,7 @@ use GouveaTech\Authentication\Contract\AuthenticationServiceInterface;
 use GouveaTech\Authentication\Contract\AuthenticationContextResolverInterface;
 use GouveaTech\Authentication\Contract\AuthenticationFailureResponderInterface;
 use GouveaTech\Authentication\Exception\AuthenticationServiceUnavailableException;
+use GouveaTech\Authentication\Http\Internal\HttpChallenge;
 use GouveaTech\Authentication\Http\Internal\LocalLoginPath;
 use GouveaTech\Authentication\Identity\AuthenticatedIdentity;
 use GouveaTech\Core\Container\Container;
@@ -116,10 +117,7 @@ final class AuthenticationMiddleware implements MiddlewareInterface
     private function hasValidChallenges(array $challenges): bool
     {
         foreach ($challenges as $challenge) {
-            if (strlen($challenge) > 8192
-                || preg_match('/[\x00-\x1f\x7f]/', $challenge) === 1
-                || preg_match('/\A[!#$%&\'*+.^_`|~0-9A-Za-z-]+(?:[ \t]+[\x20-\x7e]+)?\z/D', $challenge) !== 1
-            ) {
+            if (!HttpChallenge::isValid($challenge)) {
                 return false;
             }
         }

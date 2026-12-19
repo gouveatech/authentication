@@ -18,7 +18,14 @@ use GouveaTech\Core\Application\Application;
 use GouveaTech\Core\Lifecycle\WorkUnitType;
 use GouveaTech\Authorization\Authorization\AuthorizationManager;
 use GouveaTech\Authorization\Authorization\AuthorizationTenantMode;
+use GouveaTech\Authorization\Context\AuthorizationContext;
+use GouveaTech\Authorization\Context\TenantReference;
+use GouveaTech\Authorization\Contract\AuthorizationContextResolverInterface;
+use GouveaTech\Authorization\Contract\BatchPermissionAssignmentProviderInterface;
 use GouveaTech\Authorization\Contract\PermissionAssignmentProviderInterface;
+use GouveaTech\Authorization\Contract\TenantMembershipProviderInterface;
+use GouveaTech\Authorization\Identity\AuthorizationPrincipal;
+use GouveaTech\Authorization\Role\RoleName;
 use GouveaTech\Authorization\Contract\RoleAssignmentProviderInterface;
 use GouveaTech\Authorization\Decision\AuthorizationVote;
 use GouveaTech\Authorization\Http\AuthenticationAuthorizationRequestResolver;
@@ -75,9 +82,18 @@ function authenticationService(): AuthenticationManager
     );
 }
 
-/** @return array{ResponseInterface, RecordingHandler, TestSession} */
-function runPipeline(bool $includeCookie, TestSession $session, AuthenticationManager $authentication, AuthorizationVote $vote): array
-{
+/**
+ * @param callable(ServerRequestInterface): ServerRequestInterface|null $mutate
+ * @return array{ResponseInterface, RecordingHandler, TestSession}
+ */
+function runPipeline(
+    bool $includeCookie,
+    TestSession $session,
+    AuthenticationManager $authentication,
+    AuthorizationManager $manager,
+    ?AuthorizationContextResolverInterface $contextResolver = null,
+    ?callable $mutate = null,
+): array {
     $factory = new Psr17Factory();
     $sessionConfiguration = new SessionConfiguration(secure: false);
     $application = new Application();
@@ -87,39 +103,9 @@ function runPipeline(bool $includeCookie, TestSession $session, AuthenticationMa
     $container->instance(AuthenticationServiceInterface::class, $authentication);
     $application->boot();
 
-    $permissionAssignments = new class($vote) implements PermissionAssignmentProviderInterface {
-        public function __construct(private readonly AuthorizationVote $vote)
-        {
-        }
-
-        public function directVotesFor(
-            \GouveaTech\Authorization\Identity\AuthorizationPrincipal $principal,
-            PermissionName $permission,
-            \GouveaTech\Authorization\Context\AuthorizationContext $context,
-        ): iterable {
-            return [$this->vote];
-        }
-
-        public function roleVotesFor(
-            \GouveaTech\Authorization\Role\RoleName $role,
-            \GouveaTech\Authorization\Identity\AuthorizationPrincipal $principal,
-            PermissionName $permission,
-            \GouveaTech\Authorization\Context\AuthorizationContext $context,
-        ): iterable {
-            return [];
-        }
-    };
-    $roleAssignments = new class implements RoleAssignmentProviderInterface {
-        public function rolesFor(
-            \GouveaTech\Authorization\Identity\AuthorizationPrincipal $principal,
-            \GouveaTech\Authorization\Context\AuthorizationContext $context,
-        ): iterable {
-            return [];
-        }
-    };
     $authorization = new AuthorizationMiddleware(
-        new AuthorizationManager($roleAssignments, $permissionAssignments, AuthorizationTenantMode::SINGLE_TENANT),
-        new AuthenticationAuthorizationRequestResolver(),
+        $manager,
+        new AuthenticationAuthorizationRequestResolver($contextResolver),
         new PermissionName('documents.read'),
         $factory,
         $factory,
@@ -162,6 +148,9 @@ function runPipeline(bool $includeCookie, TestSession $session, AuthenticationMa
     if ($includeCookie) {
         $request = $request->withCookieParams([$sessionConfiguration->name => 'integration-session-id']);
     }
+    if ($mutate !== null) {
+        $request = $mutate($request);
+    }
 
     try {
         $response = $application->run(
@@ -176,10 +165,69 @@ function runPipeline(bool $includeCookie, TestSession $session, AuthenticationMa
     return [$response, $handler, $session];
 }
 
+/** Direct permission provider returning fixed votes; optionally a batch provider with a configurable answer. */
+class FixedPermissions implements PermissionAssignmentProviderInterface
+{
+    /** @param list<AuthorizationVote> $votes */
+    public function __construct(protected readonly array $votes, protected readonly bool $fail = false)
+    {
+    }
+
+    public function directVotesFor(AuthorizationPrincipal $principal, PermissionName $permission, AuthorizationContext $context): iterable
+    {
+        if ($this->fail) {
+            throw new RuntimeException('permission backend unavailable');
+        }
+
+        return $this->votes;
+    }
+
+    public function roleVotesFor(RoleName $role, AuthorizationPrincipal $principal, PermissionName $permission, AuthorizationContext $context): iterable
+    {
+        return [];
+    }
+}
+
+final class BatchPermissions extends FixedPermissions implements BatchPermissionAssignmentProviderInterface
+{
+    /** @param array<string, list<AuthorizationVote>> $answer */
+    public function __construct(private readonly array $answer)
+    {
+        parent::__construct([]);
+    }
+
+    public function roleVotesForRoles(array $roles, AuthorizationPrincipal $principal, PermissionName $permission, AuthorizationContext $context): array
+    {
+        return $this->answer;
+    }
+}
+
+final class TwoRoles implements RoleAssignmentProviderInterface
+{
+    public function rolesFor(AuthorizationPrincipal $principal, AuthorizationContext $context): iterable
+    {
+        return [new RoleName('editor'), new RoleName('viewer')];
+    }
+}
+
+final class NoRoles implements RoleAssignmentProviderInterface
+{
+    public function rolesFor(AuthorizationPrincipal $principal, AuthorizationContext $context): iterable
+    {
+        return [];
+    }
+}
+
+function singleTenant(PermissionAssignmentProviderInterface $permissions, ?RoleAssignmentProviderInterface $roles = null): AuthorizationManager
+{
+    return new AuthorizationManager($roles ?? new NoRoles(), $permissions, AuthorizationTenantMode::SINGLE_TENANT);
+}
+
 final class RecordingHandler implements RequestHandlerInterface
 {
     public bool $called = false;
     public bool $receivedIdentity = false;
+    public ?string $identifier = null;
 
     public function __construct(private readonly Psr17Factory $factory)
     {
@@ -188,38 +236,95 @@ final class RecordingHandler implements RequestHandlerInterface
     public function handle(ServerRequestInterface $request): ResponseInterface
     {
         $this->called = true;
-        $this->receivedIdentity = $request->getAttribute(AuthenticatedIdentity::REQUEST_ATTRIBUTE) instanceof AuthenticatedIdentity;
+        $identity = $request->getAttribute(AuthenticatedIdentity::REQUEST_ATTRIBUTE);
+        $this->receivedIdentity = $identity instanceof AuthenticatedIdentity;
+        $this->identifier = $identity instanceof AuthenticatedIdentity ? $identity->identifier : null;
 
         return $this->factory->createResponse($this->receivedIdentity ? 200 : 500);
     }
 }
 
 $authentication = authenticationService();
+$grant = static fn (): AuthorizationManager => singleTenant(new FixedPermissions([AuthorizationVote::GRANT]));
+
+function login(AuthenticationManager $authentication): TestSession
+{
+    $session = new TestSession();
+    $identity = $authentication->authenticate('user@example.test', 'test-password-only', $session);
+    ensure($identity instanceof AuthenticatedIdentity, 'The integration identity could not be authenticated.');
+
+    return $session;
+}
+
+// 1. Missing session cookie and invalid session: redirect, handler untouched, no lazy session for a missing cookie.
 $anonymousSession = new TestSession();
-[$anonymousResponse, $anonymousHandler] = runPipeline(false, $anonymousSession, $authentication, AuthorizationVote::GRANT);
-ensure($anonymousResponse->getStatusCode() === 303, 'Missing session must redirect to the local login page.');
-ensure($anonymousResponse->getHeaderLine('Location') === '/login', 'Missing session must use the configured local login path.');
-ensure($anonymousResponse->getHeader('WWW-Authenticate') === [], 'Session mode must not invent an HTTP challenge.');
-ensure(!$anonymousHandler->called, 'Missing session must not reach the protected handler.');
-ensure(!$anonymousSession->started, 'A missing cookie must not open a lazy session.');
+[$response, $handler] = runPipeline(false, $anonymousSession, $authentication, $grant());
+ensure($response->getStatusCode() === 303 && $response->getHeaderLine('Location') === '/login', 'Missing session must redirect to the local login page.');
+ensure($response->getHeader('WWW-Authenticate') === [] && $response->getHeaderLine('Cache-Control') === 'no-store', 'Session mode must not invent a challenge and must not be cacheable.');
+ensure(!$handler->called && !$anonymousSession->started, 'Missing session must not reach the handler or open a session.');
 
-$invalidSession = new TestSession();
-[$invalidResponse, $invalidHandler] = runPipeline(true, $invalidSession, $authentication, AuthorizationVote::GRANT);
-ensure($invalidResponse->getStatusCode() === 303, 'An invalid session must redirect to the local login page.');
-ensure(!$invalidHandler->called, 'An invalid session must not reach the protected handler.');
+[$response, $handler] = runPipeline(true, new TestSession(), $authentication, $grant());
+ensure($response->getStatusCode() === 303 && !$handler->called, 'An invalid session must redirect and stay out of the handler.');
 
-$validSession = new TestSession();
-$identity = $authentication->authenticate('user@example.test', 'test-password-only', $validSession);
-ensure($identity instanceof AuthenticatedIdentity, 'The integration identity could not be authenticated.');
-[$grantedResponse, $grantedHandler] = runPipeline(true, $validSession, $authentication, AuthorizationVote::GRANT);
-ensure($grantedResponse->getStatusCode() === 200, 'A valid session with an explicit authorization grant must reach the handler.');
-ensure($grantedHandler->called && $grantedHandler->receivedIdentity, 'The protected handler must receive the trusted identity.');
+// 2. Forged identity: an attribute planted before Authentication never stands in for a session identity,
+//    and never survives a successful login (the trusted identity replaces it).
+$forged = new AuthenticatedIdentity('user', 'mallory', 'default', 'v1');
+$plant = static fn (ServerRequestInterface $request): ServerRequestInterface => $request->withAttribute(AuthenticatedIdentity::REQUEST_ATTRIBUTE, $forged);
+[$response, $handler] = runPipeline(false, new TestSession(), $authentication, $grant(), null, $plant);
+ensure($response->getStatusCode() === 303 && !$handler->called, 'A forged identity without a session must be redirected.');
+[$response, $handler] = runPipeline(true, new TestSession(), $authentication, $grant(), null, $plant);
+ensure($response->getStatusCode() === 303 && !$handler->called, 'A forged identity with an invalid session must be redirected.');
+[$response, $handler] = runPipeline(true, login($authentication), $authentication, $grant(), null, $plant);
+ensure($response->getStatusCode() === 200 && $handler->identifier !== null && $handler->identifier !== 'mallory', 'The handler must receive the session identity, never the forged one.');
 
-$deniedSession = new TestSession();
-$identity = $authentication->authenticate('user@example.test', 'test-password-only', $deniedSession);
-ensure($identity instanceof AuthenticatedIdentity, 'The denied-path integration identity could not be authenticated.');
-[$deniedResponse, $deniedHandler] = runPipeline(true, $deniedSession, $authentication, AuthorizationVote::DENY);
-ensure($deniedResponse->getStatusCode() === 403, 'An explicit authorization denial must return 403.');
-ensure(!$deniedHandler->called, 'An authorization denial must not reach the protected handler.');
+// 3. Authenticated session: grant, explicit deny, default deny, and unavailable authorization.
+[$response, $handler] = runPipeline(true, login($authentication), $authentication, $grant());
+ensure($response->getStatusCode() === 200 && $handler->called && $handler->receivedIdentity, 'A grant must reach the handler with the trusted identity.');
+[$response, $handler] = runPipeline(true, login($authentication), $authentication, singleTenant(new FixedPermissions([AuthorizationVote::DENY])));
+ensure($response->getStatusCode() === 403 && !$handler->called, 'An explicit denial must return 403 without the handler.');
+[$response, $handler] = runPipeline(true, login($authentication), $authentication, singleTenant(new FixedPermissions([])));
+ensure($response->getStatusCode() === 403 && !$handler->called, 'No vote must default to 403.');
+[$response, $handler] = runPipeline(true, login($authentication), $authentication, singleTenant(new FixedPermissions([], true)));
+ensure($response->getStatusCode() === 503 && !$handler->called, 'An unavailable permission backend must return 503 without the handler.');
+ensure($response->getHeaderLine('Cache-Control') === 'no-store' && !str_contains((string) $response->getBody(), 'backend'), 'The 503 must be generic and uncacheable.');
 
-echo "Session -> Authentication -> Authorization integration passed (anonymous 303, invalid session 303, grant 200, deny 403).\n";
+// 4. Strict multitenancy: the tenant comes from trusted application code, membership is proved per request.
+$tenantContext = new class implements AuthorizationContextResolverInterface {
+    public function resolve(ServerRequestInterface $request, AuthorizationPrincipal $principal): AuthorizationContext
+    {
+        $tenant = $request->getHeaderLine('X-Tenant') === 'b' ? 'b' : 'a';
+
+        return new AuthorizationContext(new TenantReference('text', $tenant));
+    }
+};
+$membership = new class implements TenantMembershipProviderInterface {
+    public function belongsTo(AuthorizationPrincipal $principal, TenantReference $tenant): bool
+    {
+        return $tenant->value === 'a';
+    }
+};
+$strict = static fn (): AuthorizationManager => new AuthorizationManager(
+    new NoRoles(),
+    new FixedPermissions([AuthorizationVote::GRANT]),
+    AuthorizationTenantMode::STRICT_MULTITENANT,
+    $membership,
+);
+[$response, $handler] = runPipeline(true, login($authentication), $authentication, $strict(), $tenantContext);
+ensure($response->getStatusCode() === 200 && $handler->called, 'A member of the context tenant must be granted.');
+[$response, $handler] = runPipeline(true, login($authentication), $authentication, $strict(), $tenantContext, static fn (ServerRequestInterface $request): ServerRequestInterface => $request->withHeader('X-Tenant', 'b'));
+ensure($response->getStatusCode() === 403 && !$handler->called, 'A non-member of the chosen tenant must be denied.');
+[$response, $handler] = runPipeline(true, login($authentication), $authentication, $strict());
+ensure($response->getStatusCode() === 403 && !$handler->called, 'Strict mode without a trusted tenant must be denied.');
+
+// 5. Batch provider coverage: complete answers decide, incomplete answers are unavailable, deny still wins.
+$batch = static fn (array $answer): AuthorizationManager => singleTenant(new BatchPermissions($answer), new TwoRoles());
+[$response, $handler] = runPipeline(true, login($authentication), $authentication, $batch(['editor' => [AuthorizationVote::GRANT], 'viewer' => []]));
+ensure($response->getStatusCode() === 200 && $handler->called, 'A complete batch answer with a grant must reach the handler.');
+[$response, $handler] = runPipeline(true, login($authentication), $authentication, $batch(['editor' => [AuthorizationVote::GRANT]]));
+ensure($response->getStatusCode() === 503 && !$handler->called, 'A batch answer that omits a requested role must be unavailable.');
+[$response, $handler] = runPipeline(true, login($authentication), $authentication, $batch(['editor' => [AuthorizationVote::GRANT], 'viewer' => [], 'admin' => []]));
+ensure($response->getStatusCode() === 503 && !$handler->called, 'A batch answer with an unrequested role must be unavailable.');
+[$response, $handler] = runPipeline(true, login($authentication), $authentication, $batch(['editor' => [AuthorizationVote::GRANT], 'viewer' => [AuthorizationVote::DENY]]));
+ensure($response->getStatusCode() === 403 && !$handler->called, 'A deny on any covered role must win.');
+
+echo "Session -> Authentication -> Authorization integration passed (missing/invalid session 303, forged identity, grant 200, deny/default 403, unavailable 503, strict tenancy, batch coverage).\n";

@@ -55,7 +55,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: gouveatech/authorization
-          ref: 3ef6b7abbfed1c94b64b7a892f97d60b8139ec2f
+          ref: def46f8613296e9463f894baea951e6e9eef150c
           path: authorization
           persist-credentials: false
 
