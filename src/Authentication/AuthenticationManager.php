@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace GouveaTech\Authentication\Authentication;
 
-use Closure;
 use GouveaTech\Authentication\Config\AuthenticationConfiguration;
 use GouveaTech\Authentication\Contract\AuthenticationRateLimiterInterface;
 use GouveaTech\Authentication\Contract\AuthenticationIncidentReporterInterface;
@@ -32,69 +31,60 @@ final class AuthenticationManager implements AuthenticationServiceInterface
     public function authenticate(
         #[\SensitiveParameter] string $identifier,
         #[\SensitiveParameter] string $password,
-        SessionManagerInterface $session,
-        string $context = 'default',
+        #[\SensitiveParameter] SessionManagerInterface $session,
+        #[\SensitiveParameter] string $context = 'default',
     ): ?AuthenticatedIdentity {
         self::assertContext($context);
         $bucketValue = strlen($identifier) <= 1024 ? $identifier : 'oversize:' . hash('sha256', $identifier);
         $bucket = $this->configuration->rateLimitBucket('login', $context, $bucketValue);
-        if (!$this->callBoolean(fn (): bool => $this->limiter->acquire($bucket))) {
+        if (!$this->acquireRateLimit($bucket)) {
             return null;
         }
         if (trim($identifier) === '' || strlen($identifier) > 1024
-            || !$this->callBoolean(fn (): bool => $this->credentials->isValidPassword($password))
+            || !$this->isValidPassword($password)
         ) {
             $this->acquireIdentityBucket(
                 'login.unresolved-rate-limit',
                 $this->configuration->unresolvedIdentityRateLimitBucket('login', $context),
             );
-            $this->callBoolean(fn (): bool => $this->credentials->verifyUnknown($password));
+            $this->verifyUnknownPassword($password);
             return null;
         }
 
-        $user = $this->callUser(fn (): ?AuthenticatableInterface => $this->users->retrieveByCredentials($identifier, $context));
+        $user = $this->retrieveByCredentials($identifier, $context);
         if ($user === null) {
             $this->acquireIdentityBucket(
                 'login.unresolved-rate-limit',
                 $this->configuration->unresolvedIdentityRateLimitBucket('login', $context),
             );
-            $this->callBoolean(fn (): bool => $this->credentials->verifyUnknown($password));
+            $this->verifyUnknownPassword($password);
             return null;
         }
 
-        $userContext = $this->callString(fn (): string => $user->authenticationContext());
+        $userContext = $this->userContext($user);
         if ($userContext !== $context) {
             $this->acquireIdentityBucket(
                 'login.unresolved-rate-limit',
                 $this->configuration->unresolvedIdentityRateLimitBucket('login', $context),
             );
-            $this->callBoolean(fn (): bool => $this->credentials->verifyUnknown($password));
+            $this->verifyUnknownPassword($password);
             return null;
         }
 
-        try {
-            $identity = AuthenticatedIdentity::fromUser($user);
-        } catch (Throwable $failure) {
-            throw new AuthenticationServiceUnavailableException([$failure]);
-        }
+        $identity = $this->identityFromUser($user);
 
         $identityBucket = $this->configuration->identityRateLimitBucket('login', $identity);
         $identityBucketAllowed = $this->acquireIdentityBucket('login.identity-rate-limit', $identityBucket);
 
-        $passwordValid = $this->callBoolean(fn (): bool => $this->credentials->verify(
-            $password,
-            $user->authenticationPasswordHash(),
-        ));
-        $enabled = $this->callBoolean(fn (): bool => $user->authenticationEnabled());
+        $passwordValid = $this->verifyPassword($password, $this->userPasswordHash($user));
+        $enabled = $this->userIsEnabled($user);
         if (!$passwordValid || !$enabled || !$identityBucketAllowed) {
             return null;
         }
 
-        if ($this->callBoolean(fn (): bool => $this->credentials->needsRehash($user->authenticationPasswordHash()))) {
-            $newHash = $this->callString(fn (): string => $this->credentials->hash($password));
-            $rehashPersisted = $this->callBoolean(function () use ($user, $newHash, $identity): bool {
-                return $this->users->updatePasswordHash($user, $newHash, $identity->version);
-            });
+        if ($this->passwordNeedsRehash($this->userPasswordHash($user))) {
+            $newHash = $this->hashPassword($password);
+            $rehashPersisted = $this->updatePasswordHash($user, $newHash, $identity->version);
             if (!$rehashPersisted) {
                 return null;
             }
@@ -103,10 +93,7 @@ final class AuthenticationManager implements AuthenticationServiceInterface
         try {
             $session->regenerate();
             $session->set($this->configuration->identitySessionKey, $identity->toSessionValue());
-            $this->callVoid(function () use ($bucket, $identityBucket): void {
-                $this->limiter->reset($bucket);
-                $this->limiter->reset($identityBucket);
-            });
+            $this->resetRateLimitBuckets($bucket, $identityBucket);
         } catch (Throwable $failure) {
             $causes = [$failure];
             try {
@@ -125,19 +112,25 @@ final class AuthenticationManager implements AuthenticationServiceInterface
         return $identity;
     }
 
-    public function currentIdentity(SessionManagerInterface $session, string $expectedContext): ?AuthenticatedIdentity
+    public function currentIdentity(
+        #[\SensitiveParameter] SessionManagerInterface $session,
+        #[\SensitiveParameter] string $expectedContext,
+    ): ?AuthenticatedIdentity
     {
         $resolved = $this->resolveCurrent($session, $expectedContext);
         return $resolved['identity'] ?? null;
     }
 
-    public function currentUser(SessionManagerInterface $session, string $expectedContext): ?AuthenticatableInterface
+    public function currentUser(
+        #[\SensitiveParameter] SessionManagerInterface $session,
+        #[\SensitiveParameter] string $expectedContext,
+    ): ?AuthenticatableInterface
     {
         $resolved = $this->resolveCurrent($session, $expectedContext);
         return $resolved['user'] ?? null;
     }
 
-    public function logout(SessionManagerInterface $session): void
+    public function logout(#[\SensitiveParameter] SessionManagerInterface $session): void
     {
         try {
             $session->invalidate();
@@ -153,7 +146,10 @@ final class AuthenticationManager implements AuthenticationServiceInterface
     }
 
     /** @return array{identity: AuthenticatedIdentity, user: AuthenticatableInterface}|null */
-    private function resolveCurrent(SessionManagerInterface $session, string $expectedContext): ?array
+    private function resolveCurrent(
+        #[\SensitiveParameter] SessionManagerInterface $session,
+        #[\SensitiveParameter] string $expectedContext,
+    ): ?array
     {
         try {
             self::assertContext($expectedContext);
@@ -174,10 +170,10 @@ final class AuthenticationManager implements AuthenticationServiceInterface
                 return null;
             }
 
-            $user = $this->callUser(fn (): ?AuthenticatableInterface => $this->users->retrieveByIdentity($identity));
+            $user = $this->retrieveByIdentity($identity);
             if ($user === null
-                || !$user->authenticationEnabled()
-                || !$identity->matches($user)
+                || !$this->userIsEnabled($user)
+                || !$this->identityMatchesUser($identity, $user)
             ) {
                 $session->invalidate();
                 return null;
@@ -187,67 +183,173 @@ final class AuthenticationManager implements AuthenticationServiceInterface
         } catch (AuthenticationServiceUnavailableException $failure) {
             throw $failure;
         } catch (Throwable $failure) {
-            throw new AuthenticationServiceUnavailableException([$failure]);
+            throw self::serviceUnavailable($failure);
         }
     }
 
-    private function callBoolean(Closure $operation): bool
+    private function acquireRateLimit(#[\SensitiveParameter] string $bucket): bool
     {
-        $result = $this->call($operation);
-        if (!is_bool($result)) {
-            throw new AuthenticationServiceUnavailableException([
-                new \UnexpectedValueException('An authentication adapter returned an invalid result.'),
-            ]);
+        try {
+            return $this->limiter->acquire($bucket);
+        } catch (Throwable $failure) {
+            throw self::serviceUnavailable($failure);
         }
-        return $result;
     }
 
-    private function callString(Closure $operation): string
+    private function resetRateLimitBuckets(
+        #[\SensitiveParameter] string $bucket,
+        #[\SensitiveParameter] string $identityBucket,
+    ): void
     {
-        $result = $this->call($operation);
-        if (!is_string($result)) {
-            throw new AuthenticationServiceUnavailableException([
-                new \UnexpectedValueException('An authentication adapter returned an invalid result.'),
-            ]);
+        try {
+            $this->limiter->reset($bucket);
+            $this->limiter->reset($identityBucket);
+        } catch (Throwable $failure) {
+            throw self::serviceUnavailable($failure);
         }
-        return $result;
     }
 
-    private function callUser(Closure $operation): ?AuthenticatableInterface
+    private function isValidPassword(#[\SensitiveParameter] string $password): bool
     {
-        $result = $this->call($operation);
-        if ($result !== null && !$result instanceof AuthenticatableInterface) {
-            throw new AuthenticationServiceUnavailableException([
-                new \UnexpectedValueException('An authentication adapter returned an invalid user.'),
-            ]);
+        try {
+            return $this->credentials->isValidPassword($password);
+        } catch (Throwable $failure) {
+            throw self::serviceUnavailable($failure);
         }
-        return $result;
     }
 
-    private function callVoid(Closure $operation): void
+    private function verifyUnknownPassword(#[\SensitiveParameter] string $password): bool
     {
-        $this->call($operation);
+        try {
+            return $this->credentials->verifyUnknown($password);
+        } catch (Throwable $failure) {
+            throw self::serviceUnavailable($failure);
+        }
+    }
+
+    private function verifyPassword(
+        #[\SensitiveParameter] string $password,
+        #[\SensitiveParameter] string $passwordHash,
+    ): bool {
+        try {
+            return $this->credentials->verify($password, $passwordHash);
+        } catch (Throwable $failure) {
+            throw self::serviceUnavailable($failure);
+        }
+    }
+
+    private function passwordNeedsRehash(#[\SensitiveParameter] string $passwordHash): bool
+    {
+        try {
+            return $this->credentials->needsRehash($passwordHash);
+        } catch (Throwable $failure) {
+            throw self::serviceUnavailable($failure);
+        }
+    }
+
+    private function hashPassword(#[\SensitiveParameter] string $password): string
+    {
+        try {
+            return $this->credentials->hash($password);
+        } catch (Throwable $failure) {
+            throw self::serviceUnavailable($failure);
+        }
+    }
+
+    private function retrieveByCredentials(
+        #[\SensitiveParameter] string $identifier,
+        #[\SensitiveParameter] string $context,
+    ): ?AuthenticatableInterface {
+        try {
+            return $this->users->retrieveByCredentials($identifier, $context);
+        } catch (Throwable $failure) {
+            throw self::serviceUnavailable($failure);
+        }
+    }
+
+    private function retrieveByIdentity(#[\SensitiveParameter] AuthenticatedIdentity $identity): ?AuthenticatableInterface
+    {
+        try {
+            return $this->users->retrieveByIdentity($identity);
+        } catch (Throwable $failure) {
+            throw self::serviceUnavailable($failure);
+        }
+    }
+
+    private function identityFromUser(#[\SensitiveParameter] AuthenticatableInterface $user): AuthenticatedIdentity
+    {
+        try {
+            return AuthenticatedIdentity::fromUser($user);
+        } catch (Throwable $failure) {
+            throw self::serviceUnavailable($failure);
+        }
+    }
+
+    private function userContext(#[\SensitiveParameter] AuthenticatableInterface $user): string
+    {
+        try {
+            return $user->authenticationContext();
+        } catch (Throwable $failure) {
+            throw self::serviceUnavailable($failure);
+        }
+    }
+
+    private function userPasswordHash(#[\SensitiveParameter] AuthenticatableInterface $user): string
+    {
+        try {
+            return $user->authenticationPasswordHash();
+        } catch (Throwable $failure) {
+            throw self::serviceUnavailable($failure);
+        }
+    }
+
+    private function userIsEnabled(#[\SensitiveParameter] AuthenticatableInterface $user): bool
+    {
+        try {
+            return $user->authenticationEnabled();
+        } catch (Throwable $failure) {
+            throw self::serviceUnavailable($failure);
+        }
+    }
+
+    private function updatePasswordHash(
+        #[\SensitiveParameter] AuthenticatableInterface $user,
+        #[\SensitiveParameter] string $passwordHash,
+        #[\SensitiveParameter] string $expectedVersion,
+    ): bool {
+        try {
+            return $this->users->updatePasswordHash($user, $passwordHash, $expectedVersion);
+        } catch (Throwable $failure) {
+            throw self::serviceUnavailable($failure);
+        }
+    }
+
+    private function identityMatchesUser(
+        #[\SensitiveParameter] AuthenticatedIdentity $identity,
+        #[\SensitiveParameter] AuthenticatableInterface $user,
+    ): bool {
+        try {
+            return $identity->matches($user);
+        } catch (Throwable $failure) {
+            throw self::serviceUnavailable($failure);
+        }
     }
 
     private function acquireIdentityBucket(string $operation, #[\SensitiveParameter] string $bucket): bool
     {
         try {
-            return $this->callBoolean(fn (): bool => $this->limiter->acquire($bucket));
+            return $this->acquireRateLimit($bucket);
         } catch (Throwable $failure) {
             $this->reportIncident($operation, $failure);
             return false;
         }
     }
 
-    private function call(Closure $operation): mixed
+    private static function serviceUnavailable(#[\SensitiveParameter] Throwable $failure): AuthenticationServiceUnavailableException
     {
-        try {
-            return $operation();
-        } catch (AuthenticationServiceUnavailableException $failure) {
-            throw $failure;
-        } catch (Throwable $failure) {
-            throw new AuthenticationServiceUnavailableException([$failure]);
-        }
+        return $failure instanceof AuthenticationServiceUnavailableException
+            ? $failure
+            : new AuthenticationServiceUnavailableException([$failure]);
     }
 
     private function reportIncident(string $operation, #[\SensitiveParameter] Throwable $failure): void
@@ -269,7 +371,7 @@ final class AuthenticationManager implements AuthenticationServiceInterface
         }
     }
 
-    private static function safeFailureClasses(Throwable $failure): string
+    private static function safeFailureClasses(#[\SensitiveParameter] Throwable $failure): string
     {
         $classes = [$failure::class];
         if ($failure instanceof AuthenticationServiceUnavailableException) {
@@ -283,7 +385,7 @@ final class AuthenticationManager implements AuthenticationServiceInterface
         return implode(',', array_slice($classes, 0, 8));
     }
 
-    private static function assertContext(string $context): void
+    private static function assertContext(#[\SensitiveParameter] string $context): void
     {
         if ($context === ''
             || strlen($context) > 255

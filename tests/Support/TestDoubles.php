@@ -73,12 +73,19 @@ final class TestUserProvider implements UserProviderInterface
 
     public int $rehashUpdates = 0;
 
+    public bool $failRehashUpdate = false;
+
+    public bool $failPasswordReplacement = false;
+
     public function add(TestUser $user, ?string $login = null): void
     {
         $this->users[$login ?? $user->id] = $user;
     }
 
-    public function retrieveByCredentials(#[\SensitiveParameter] string $identifier, string $context): ?AuthenticatableInterface
+    public function retrieveByCredentials(
+        #[\SensitiveParameter] string $identifier,
+        #[\SensitiveParameter] string $context,
+    ): ?AuthenticatableInterface
     {
         $this->credentialLookups++;
         if ($this->fail) {
@@ -88,7 +95,7 @@ final class TestUserProvider implements UserProviderInterface
         return $user instanceof TestUser && $user->context === $context ? $user : null;
     }
 
-    public function retrieveByIdentity(AuthenticatedIdentity $identity): ?AuthenticatableInterface
+    public function retrieveByIdentity(#[\SensitiveParameter] AuthenticatedIdentity $identity): ?AuthenticatableInterface
     {
         $this->identityLookups++;
         if ($this->fail) {
@@ -106,11 +113,14 @@ final class TestUserProvider implements UserProviderInterface
     }
 
     public function updatePasswordHash(
-        AuthenticatableInterface $user,
+        #[\SensitiveParameter] AuthenticatableInterface $user,
         #[\SensitiveParameter] string $passwordHash,
         #[\SensitiveParameter] string $expectedVersion,
     ): bool
     {
+        if ($this->failRehashUpdate) {
+            throw new \RuntimeException('private provider detail');
+        }
         if (!$user instanceof TestUser) {
             throw new \RuntimeException('Unknown test user.');
         }
@@ -124,11 +134,14 @@ final class TestUserProvider implements UserProviderInterface
     }
 
     public function replacePassword(
-        AuthenticatableInterface $user,
+        #[\SensitiveParameter] AuthenticatableInterface $user,
         #[\SensitiveParameter] string $passwordHash,
         #[\SensitiveParameter] string $expectedVersion,
     ): bool
     {
+        if ($this->failPasswordReplacement) {
+            throw new \RuntimeException('private provider detail');
+        }
         if (!$user instanceof TestUser) {
             throw new \RuntimeException('Unknown test user.');
         }
@@ -302,7 +315,7 @@ final class TestResetStore implements PasswordResetTokenStoreInterface
     public bool $suspendAfterConsume = false;
 
     public function issue(
-        AuthenticatedIdentity $identity,
+        #[\SensitiveParameter] AuthenticatedIdentity $identity,
         #[\SensitiveParameter] string $tokenDigest,
         int $expiresAt,
     ): void
@@ -317,7 +330,7 @@ final class TestResetStore implements PasswordResetTokenStoreInterface
     public function findValid(
         #[\SensitiveParameter] string $tokenDigest,
         int $now,
-        string $expectedContext,
+        #[\SensitiveParameter] string $expectedContext,
     ): ?AuthenticatedIdentity {
         if ($this->fail) {
             throw new \RuntimeException('private token storage detail');
@@ -332,7 +345,7 @@ final class TestResetStore implements PasswordResetTokenStoreInterface
     public function consume(
         #[\SensitiveParameter] string $tokenDigest,
         int $now,
-        string $expectedContext,
+        #[\SensitiveParameter] string $expectedContext,
     ): ?AuthenticatedIdentity
     {
         if ($this->fail) {
@@ -349,7 +362,7 @@ final class TestResetStore implements PasswordResetTokenStoreInterface
         return $record['identity'];
     }
 
-    public function revokeFor(AuthenticatedIdentity $identity): void
+    public function revokeFor(#[\SensitiveParameter] AuthenticatedIdentity $identity): void
     {
         if ($this->fail) {
             throw new \RuntimeException('private token storage detail');
@@ -396,7 +409,7 @@ final class TestDelivery implements PasswordRecoveryDeliveryInterface
     public string $lastAttemptedToken = '';
 
     public function enqueue(
-        AuthenticatableInterface $user,
+        #[\SensitiveParameter] AuthenticatableInterface $user,
         #[\SensitiveParameter] string $token,
         int $expiresAt,
     ): void

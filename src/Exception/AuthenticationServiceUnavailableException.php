@@ -14,7 +14,7 @@ final class AuthenticationServiceUnavailableException extends RuntimeException
     private array $causes;
 
     /** @param list<Throwable> $causes */
-    public function __construct(array $causes = [])
+    public function __construct(#[\SensitiveParameter] array $causes = [])
     {
         parent::__construct('Authentication is temporarily unavailable.', 0, $causes[0] ?? null);
         $this->causes = $causes;

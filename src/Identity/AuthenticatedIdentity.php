@@ -13,10 +13,10 @@ final class AuthenticatedIdentity
     public const REQUEST_ATTRIBUTE = 'gouveatech.authentication.identity';
 
     public function __construct(
-        public readonly string $subject,
-        public readonly string $identifier,
-        public readonly string $context,
-        public readonly string $version,
+        #[\SensitiveParameter] public readonly string $subject,
+        #[\SensitiveParameter] public readonly string $identifier,
+        #[\SensitiveParameter] public readonly string $context,
+        #[\SensitiveParameter] public readonly string $version,
     ) {
         if (preg_match('/\A[a-z][a-z0-9._-]{0,63}\z/D', $subject) !== 1) {
             throw new InvalidArgumentException('The authentication subject is invalid.');
@@ -26,7 +26,7 @@ final class AuthenticatedIdentity
         self::validateValue($version, 'version', 128);
     }
 
-    public static function fromUser(AuthenticatableInterface $user): self
+    public static function fromUser(#[\SensitiveParameter] AuthenticatableInterface $user): self
     {
         return new self(
             $user->authenticationSubject(),
@@ -47,7 +47,7 @@ final class AuthenticatedIdentity
         ];
     }
 
-    public static function fromSessionValue(mixed $value): ?self
+    public static function fromSessionValue(#[\SensitiveParameter] mixed $value): ?self
     {
         if (!is_array($value)
             || count($value) !== 4
@@ -67,7 +67,7 @@ final class AuthenticatedIdentity
         }
     }
 
-    public function matches(AuthenticatableInterface $user): bool
+    public function matches(#[\SensitiveParameter] AuthenticatableInterface $user): bool
     {
         return $this->subject === $user->authenticationSubject()
             && $this->identifier === $user->authenticationIdentifier()
@@ -75,7 +75,7 @@ final class AuthenticatedIdentity
             && $this->version === $user->authenticationVersion();
     }
 
-    private static function validateValue(string $value, string $name, int $maxLength): void
+    private static function validateValue(#[\SensitiveParameter] string $value, string $name, int $maxLength): void
     {
         if ($value === ''
             || strlen($value) > $maxLength

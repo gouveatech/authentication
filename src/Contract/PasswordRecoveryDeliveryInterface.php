@@ -9,7 +9,7 @@ interface PasswordRecoveryDeliveryInterface
 {
     /** Enqueue quickly; do not perform a synchronous remote send that exposes account existence through timing. */
     public function enqueue(
-        AuthenticatableInterface $user,
+        #[\SensitiveParameter] AuthenticatableInterface $user,
         #[\SensitiveParameter] string $token,
         int $expiresAt,
     ): void;

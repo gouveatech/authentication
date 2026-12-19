@@ -10,21 +10,24 @@ use GouveaTech\Authentication\Identity\AuthenticatedIdentity;
 interface UserProviderInterface
 {
     /** Resolve a login identifier only inside the supplied application/tenant context. */
-    public function retrieveByCredentials(#[\SensitiveParameter] string $identifier, string $context): ?AuthenticatableInterface;
+    public function retrieveByCredentials(
+        #[\SensitiveParameter] string $identifier,
+        #[\SensitiveParameter] string $context,
+    ): ?AuthenticatableInterface;
 
     /** Re-load and validate an identity within the currently active application/tenant context. */
-    public function retrieveByIdentity(AuthenticatedIdentity $identity): ?AuthenticatableInterface;
+    public function retrieveByIdentity(#[\SensitiveParameter] AuthenticatedIdentity $identity): ?AuthenticatableInterface;
 
     /** Persist a stronger hash after a successful password verification without revoking sessions. */
     public function updatePasswordHash(
-        AuthenticatableInterface $user,
+        #[\SensitiveParameter] AuthenticatableInterface $user,
         #[\SensitiveParameter] string $passwordHash,
         #[\SensitiveParameter] string $expectedVersion,
     ): bool;
 
     /** Compare-and-swap the credential version, then replace the password and advance it atomically. */
     public function replacePassword(
-        AuthenticatableInterface $user,
+        #[\SensitiveParameter] AuthenticatableInterface $user,
         #[\SensitiveParameter] string $passwordHash,
         #[\SensitiveParameter] string $expectedVersion,
     ): bool;

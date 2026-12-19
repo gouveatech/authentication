@@ -14,7 +14,7 @@ interface PasswordResetTokenStoreInterface
      * across credential versions. Concurrent issues must leave at most one pending token for the account.
      */
     public function issue(
-        AuthenticatedIdentity $identity,
+        #[\SensitiveParameter] AuthenticatedIdentity $identity,
         #[\SensitiveParameter] string $tokenDigest,
         int $expiresAt,
     ): void;
@@ -23,19 +23,19 @@ interface PasswordResetTokenStoreInterface
     public function findValid(
         #[\SensitiveParameter] string $tokenDigest,
         int $now,
-        string $expectedContext,
+        #[\SensitiveParameter] string $expectedContext,
     ): ?AuthenticatedIdentity;
 
     /** Atomically return and consume an unexpired digest for the expected context. */
     public function consume(
         #[\SensitiveParameter] string $tokenDigest,
         int $now,
-        string $expectedContext,
+        #[\SensitiveParameter] string $expectedContext,
     ): ?AuthenticatedIdentity;
 
     /** Atomically revoke only this pending token digest, for example after its delivery failed. */
     public function revokeToken(#[\SensitiveParameter] string $tokenDigest): void;
 
     /** Revoke outstanding tokens bound to this exact credential version. */
-    public function revokeFor(AuthenticatedIdentity $identity): void;
+    public function revokeFor(#[\SensitiveParameter] AuthenticatedIdentity $identity): void;
 }

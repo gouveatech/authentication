@@ -172,7 +172,8 @@ The package intentionally has no permissive no-op limiter. Use shared atomic sto
 ## Compatibility and limitations
 
 - PHP `>=8.1 <8.6`; CI targets PHP 8.1–8.5 on Ubuntu and Windows.
-- PHP 8.2+ redacts parameters marked `#[\SensitiveParameter]` in stack traces; PHP 8.1 ignores the attribute. Apply it to sensitive parameters in concrete user, limiter, token-store, and delivery adapters too. On PHP 8.1, configure `zend.exception_ignore_args=On` in production. Never log throwable messages/traces or dump, print, or serialize objects containing authentication data.
+- Adapter calls use direct, typed helpers; passwords, hashes, identifiers, buckets, token digests, tokens, identities, and recovery inputs are not captured by call closures. Operational failures retain their original causes in `AuthenticationServiceUnavailableException` for restricted diagnostics. Do not expose or log the exception chain, messages, traces, or objects containing authentication data.
+- PHP 8.2+ redacts parameters marked `#[\SensitiveParameter]` in stack traces; PHP 8.1 ignores the attribute and provides no runtime argument redaction. Apply the attribute to sensitive parameters in concrete user, limiter, token-store, reporter, and delivery adapters too. Configure `zend.exception_ignore_args=On` on PHP 8.1 anywhere exception traces might be captured, and keep diagnostic channels restricted.
 - Authorization, roles, permissions, OAuth, social login, MFA, password policy, account schema, persistence adapters, email delivery, and rate-limiter storage are outside this package.
 - Tenant isolation depends on the consumer's provider and storage adapters honoring the context on every lookup and write. A context string is an identifier, not proof of tenant access.
 - Session invalidation after password change depends on the provider atomically advancing the credential version and on each request revalidating it.
