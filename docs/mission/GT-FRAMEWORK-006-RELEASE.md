@@ -1,13 +1,13 @@
 # GT-FRAMEWORK-006-RELEASE — Authentication v0.1.0
 
-> **Retomada — feito e provado:** tag anotada `v0.1.0` e GitHub Release estável publicadas; CI do commit de preparação aprovada em 11/11 jobs.
-> **Decisões fechadas:** nenhuma alteração funcional foi feita; a tag aponta para o commit documental `7c8694c113f2103db945d46a47a84f09cea687a9`.
-> **Bloqueio atual:** Packagist responde 404 e o consumidor público não encontra `gouveatech/authentication`.
-> **Próximo passo:** o proprietário cadastra o repositório no Packagist; então repetir a instalação independente e concluir a homologação.
+> **Retomada — feito e provado:** Packagist `v0.1.0` instalado em consumidor independente; demo e 65 testes/1.958 assertions passaram.
+> **Decisões fechadas:** dependências resolvidas somente pelo Packagist; tag anotada continua no commit `7c8694c113f2103db945d46a47a84f09cea687a9`.
+> **Bloqueio atual:** nenhum; falta publicar este relatório documental e confirmar a CI do commit de fechamento.
+> **Próximo passo:** push normal do relatório, confirmar CI completa e encerrar a missão.
 
 ## 1. Situação
 
-**Publicação parcial; homologação pública pendente de cadastro no Packagist.** A versão estável `v0.1.0` está publicada no GitHub. O pacote ainda não está disponível no Packagist, portanto não foi possível validar a instalação pública, as referências `source`/`dist` do Packagist ou as integrações carregadas a partir dela.
+**HOMOLOGADA.** A versão estável `v0.1.0` está publicada no GitHub e Packagist. A instalação independente baixou a versão pública do Packagist, suas referências correspondem ao commit da tag e os cenários funcionais do pacote passaram.
 
 ## 2. Identificação e integridade
 
@@ -43,18 +43,48 @@ GouveaTech Code Audit `scan --changed`: 3 arquivos documentais examinados, 0 ach
 - A Release está publicada, não é draft nem prerelease, e aparece em `/releases/latest`.
 - CI do commit da tag: run `50492320805`, conclusão `success`, **11/11 jobs**; matriz PHP 8.1–8.5 em Ubuntu e Windows e job GouveaTech Code Audit/Git metadata aprovados.
 
-## 6. Packagist e instalação pública
+## 6. Packagist
 
-O endpoint público `https://repo.packagist.org/p2/gouveatech/authentication.json` respondeu HTTP 404. A instalação solicitada foi tentada em um consumidor temporário novo, fora do repositório e sem path repository, symlink, cópia local ou dependência `dev-main`:
+O endpoint público do Packagist lista `gouveatech/authentication` v`0.1.0` (`0.1.0.0`), MIT, PHP `>=8.1 <8.6`, PSR-4 `GouveaTech\Authentication\` e as dependências declaradas no `composer.json`:
 
-```sh
-composer require gouveatech/authentication:^0.1.0
-```
+| Referência | Valor público |
+|---|---|
+| Repository canônico | <https://github.com/gouveatech/authentication> |
+| `source.url` | `https://github.com/gouveatech/authentication.git` |
+| `source.reference` | `7c8694c113f2103db945d46a47a84f09cea687a9` |
+| `dist.type` | `zip` |
+| `dist.url` | `https://api.github.com/repos/gouveatech/authentication/zipball/7c8694c113f2103db945d46a47a84f09cea687a9` |
+| `dist.reference` | `7c8694c113f2103db945d46a47a84f09cea687a9` |
 
-Composer retornou que `gouveatech/authentication` “could not be found in any version” e removeu o `composer.json` temporário. Nenhuma versão foi baixada; não foi possível confirmar source/dist, dependências do consumidor, autoload ou executar os cenários funcionais com o pacote público. Composer Audit do consumidor também não pôde ser executado.
+O webhook do repositório está ativo como `web`, com evento `push` e destino no host `packagist.org`. A confirmação foi somente de leitura; nenhum webhook ou segredo foi alterado.
 
-**Ação necessária do proprietário:** cadastrar `https://github.com/gouveatech/authentication` em <https://packagist.org/packages/submit> e ativar/verificar a atualização automática do GitHub, se oferecida. Após a indexação, repetir `composer require gouveatech/authentication:^0.1.0`, validar a referência exata `v0.1.0` e concluir a homologação de autenticação válida/inválida, revalidação, logout, recuperação, rate limiting, contexto/tenant e falha sanitizada de gravação da sessão.
+## 7. Consumidor independente e instalação
 
-## 7. Limitações e encerramento
+Consumidor isolado: `%TEMP%/gouveatech-authentication-public-consumer-20261219`, fora do repositório. Composer instalou `gouveatech/authentication:^0.1.0` diretamente do Packagist; `composer.lock` registra `v0.1.0`, e `composer show` confirma a instalação. O `composer.json` do consumidor não define `repositories`, path repositories ou symlinks. Nenhuma dependência `dev-main` ou substituição local foi usada.
 
-O bloqueio remanescente é de registro/publicação no serviço Packagist, não um defeito identificado no candidato. Até a instalação independente passar, a missão permanece **incompleta** e a homologação da distribuição pública não deve ser declarada. Nenhum componente Authorization foi iniciado e nenhuma biblioteca irmã foi modificada.
+As referências `source` e `dist` de Authentication no lock são ambas `7c8694c113f2103db945d46a47a84f09cea687a9`; o `dist` é um ZIP baixado do GitHub pela resolução normal do Packagist. `class_exists()` confirmou o autoload PSR-4 de `AuthenticatedIdentity`, `AuthenticationManager` e `AuthenticationMiddleware`.
+
+Dependências resolvidas no consumidor:
+
+| Uso | Pacotes e versões |
+|---|---|
+| Production requeridos por Authentication | Core `v0.1.0`, Security `v0.1.0`, Session `v0.1.0`, `psr/http-factory` `1.1.0`, `psr/http-message` `2.0`, `psr/http-server-middleware` `1.0.2` |
+| Integração HTTP solicitada | HTTP `v0.1.0`, `nyholm/psr7` `1.8.3`, `nyholm/psr7-server` `1.1.0` |
+| Dependências transitivas relevantes | `psr/container` `2.0.2`, `psr/http-server-handler` `1.0.2` |
+| Ferramenta de teste temporária (`require-dev` do consumidor) | PHPUnit `10.5.67` |
+
+`composer validate --strict` passou. `composer audit --locked` no lock final do consumidor não encontrou advisories.
+
+## 8. Homologação funcional pública
+
+A demo HTTP distribuída passou: `Core + HTTP + Session + Security authentication demo passed`. Para respeitar o bootstrap relativo do exemplo, o arquivo público `examples/http/demo.php` foi colocado no caminho correspondente do consumidor; o SHA-256 do original em `vendor` e do arquivo executado é idêntico (`EBE02A289DA2FEDDD8C70F3E905E5C519D8E6648ACEC182FBA189B689C910FD7`). O autoload e todas as classes da biblioteca foram carregados de `vendor` instalado pelo Composer; nenhum arquivo de `vendor` foi alterado.
+
+A suíte PHPUnit distribuída junto ao ZIP público foi executada com `zend.exception_ignore_args=0`: **65 testes, 1.958 assertions, todos aprovados**, em PHP 8.5.13. A suíte cobre autenticação válida e inválida, revalidação da identidade, logout, isolamento de estado entre requisições, recuperação segura e tokens de uso único/expiração, rate limiting, contexto/tenant, middleware, falhas fail-closed e redaction de traces.
+
+O teste de sanitização de gravação executa `GouveaTech\Session\SessionManager` real da Session `v0.1.0` com um store de teste que falha. Confirmou que a identidade não é persistida parcialmente, a sessão é invalidada/destruída, a autenticação falha fechada e sentinelas não aparecem nos traces ou em `print_r`, `var_dump` e `var_export`.
+
+## 9. Auditoria, CI e encerramento
+
+GouveaTech Code Audit da preparação da Release: 3 arquivos documentais, 0 achados; `git-meta`: 1 commit, 0 achados. A CI do commit alvo da tag (`50492320805`) concluiu em `success`, 11/11 jobs, incluindo PHP 8.1–8.5 em Ubuntu/Windows e GouveaTech Code Audit/Git metadata. As CI anteriores da implementação e reauditoria também passaram (`50432523659`, `50433034616`, `50489639203`).
+
+GouveaTech Code Audit `scan --changed` deste relatório: 1 arquivo, 0 achados. O resultado da CI do commit documental final é registrado junto ao SHA desse commit no encerramento da missão. Nenhum defeito foi identificado na homologação pública. Permanecem as responsabilidades documentadas do consumidor: adapters tenant-aware, CSRF nas rotas mutáveis, armazenamento atômico compartilhado para recuperação/rate limit e logging restrito; em PHP 8.1, `#[SensitiveParameter]` não redige argumentos e o ambiente deve usar `zend.exception_ignore_args=On` onde traces possam ser capturados. Nenhuma biblioteca irmã foi modificada e Authorization não foi iniciada.
