@@ -81,7 +81,7 @@ $login = static function (ServerRequestInterface $request) use ($container, $res
 
     return $identity instanceof AuthenticatedIdentity
         ? $responses->text('Signed in.')
-        : $responses->text('Invalid credentials.', 401);
+        : $responses->redirect('/login', 303);
 };
 ```
 
@@ -105,8 +105,8 @@ $authenticationMiddleware = new AuthenticationMiddleware(
 $router->get('/account', static function (ServerRequestInterface $request) use ($responses) {
     $identity = $request->getAttribute(AuthenticatedIdentity::REQUEST_ATTRIBUTE);
     return $responses->text(
-        $identity instanceof AuthenticatedIdentity ? 'Account access granted.' : 'Unauthenticated.',
-        $identity instanceof AuthenticatedIdentity ? 200 : 401,
+        $identity instanceof AuthenticatedIdentity ? 'Account access granted.' : 'Authentication context is unavailable.',
+        $identity instanceof AuthenticatedIdentity ? 200 : 500,
     );
 })->middleware($authenticationMiddleware);
 ```
@@ -144,7 +144,32 @@ The session contains only `subject`, `identifier`, `context`, and `version`; pas
 
 ### Middleware and CSRF
 
-Register Session middleware outside the routes that use authentication. Apply `AuthenticationMiddleware` only to protected routes. It returns a generic `401` for missing/stale identities and a generic `503` for unavailable authentication services; both responses use `Cache-Control: no-store`.
+Register Session middleware outside the routes that use authentication. Apply `AuthenticationMiddleware` only to protected routes. Its existing five-argument constructor remains valid. By default, a missing or stale session receives a `303` redirect to the fixed local path `/login`; the redirect does not reflect the requested URL and does not send an HTTP authentication challenge. Pass an optional sixth `AuthenticationFailureResponderInterface` argument to configure another safe local login path with `SessionLoginRedirectResponder`.
+
+For a route protected by an HTTP challenge mechanism configured by the host application, pass `WwwAuthenticateResponder` with that mechanism's scheme and challenge parameters. It returns a generic `401` with `WWW-Authenticate`. Authentication remains session-backed and does not parse `Authorization` request credentials; do not configure a challenge unless a matching mechanism actually authenticates the request. A 401 without a challenge is rejected as a misconfiguration and becomes a generic `503`. Custom responders may return only a `401` with a challenge or a `302`/`303` to a safe local path. The middleware replaces their body and discards unrelated headers; invalid responses fail closed with a generic `503`. Real authentication-service failures also remain generic `503` responses. Every failure response uses `Cache-Control: no-store`.
+
+Example for an application that has actually configured an HTTP Basic mechanism on the protected API route:
+
+```php
+use GouveaTech\Authentication\Http\WwwAuthenticateResponder;
+
+$apiFailureResponder = new WwwAuthenticateResponder(
+    $responseFactory,
+    $streamFactory,
+    'Basic',
+    ['realm' => 'private-api'],
+);
+$authenticationMiddleware = new AuthenticationMiddleware(
+    $container,
+    $responseFactory,
+    $streamFactory,
+    $sessionConfiguration,
+    $contextResolver,
+    $apiFailureResponder,
+);
+```
+
+The example configures the challenge response only. The host application remains responsible for validating the matching HTTP credentials and establishing the trusted session identity; the library never invents a Bearer challenge for session-only routes.
 
 Authentication does not enforce CSRF policy itself. Consumers must protect login, logout, recovery requests, and password-reset completion with `GouveaTech\Security\Csrf\CsrfProtector`; keep `GET` routes read-only. `GouveaTech\Session\Csrf\SessionCsrfTokenStore` is compatible with the native PHP session adapter. Applications using another Session store should provide a `CsrfTokenStoreInterface` adapter backed by that request's `SessionManagerInterface`.
 

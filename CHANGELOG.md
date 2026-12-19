@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+- Adds configurable authentication-failure responders while keeping the existing five-argument middleware constructor valid.
+- Uses a safe, non-cacheable local login redirect for missing or stale session identities by default; HTTP challenge responses require an explicitly configured scheme and `WWW-Authenticate` challenge.
+- Rejects challenge-less 401 responses, unsafe redirects, and unsupported responder statuses with a generic 503; failure bodies and unrelated headers are discarded.
+- Keeps authentication-service outages as generic, non-cacheable 503 responses.
+
 ## [0.1.0] - 2026-12-19
 
 - Added framework-agnostic authenticatable identity and user-provider contracts.

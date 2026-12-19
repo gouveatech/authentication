@@ -43,6 +43,41 @@ jobs:
         shell: bash
         run: test -z "$(git status --porcelain --untracked-files=all)"
 
+  authorization-integration:
+    name: Session / Authentication / Authorization pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out Authentication under test
+        uses: actions/checkout@v5
+
+      - name: Check out the pinned Authorization integration contract
+        uses: actions/checkout@v5
+        with:
+          repository: gouveatech/authorization
+          ref: 3ef6b7abbfed1c94b64b7a892f97d60b8139ec2f
+          path: authorization
+          persist-credentials: false
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          coverage: none
+          tools: composer:v2
+
+      - name: Install Authentication dependencies and test doubles
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Install Authorization runtime dependencies
+        working-directory: authorization
+        run: composer install --no-dev --no-interaction --prefer-dist --no-progress
+
+      - name: Run real Session -> Authentication -> Authorization pipeline
+        run: php scripts/integration/authorization_pipeline.php
+        env:
+          GOUVEATECH_AUTHORIZATION_ROOT: authorization
+
   code-audit:
     name: GouveaTech Code Audit and Git metadata
     runs-on: ubuntu-latest
