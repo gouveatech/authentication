@@ -21,7 +21,7 @@ Install the stable package from Packagist:
 composer require gouveatech/authentication:^0.2.0
 ```
 
-The package uses the stable `gouveatech/core`, `gouveatech/session`, and `gouveatech/security` `^0.1.0` contracts, plus PSR HTTP message, factory, and middleware interfaces. The published Session package requires `ext-session` even when an application supplies a custom store.
+The package uses the stable `gouveatech/core`, `gouveatech/session`, and `gouveatech/security` contracts (`^0.1.0` or the source-available `0.2` releases), plus PSR HTTP message, factory, and middleware interfaces. The published Session package requires `ext-session` even when an application supplies a custom store.
 
 ## Quick Start
 
