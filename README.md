@@ -8,16 +8,17 @@ Session-backed authentication and password recovery for the GouveaTech PHP Frame
 - PSR-15 middleware for protected routes.
 - Extensible one-use password recovery tokens and an atomic rate-limiter contract.
 - Core service provider; application-owned user and persistence adapters.
-- MIT license.
+- Source-available license; see [LICENSE](LICENSE).
 
-The first stable release is `v0.1.0`.
+Version `0.2.0` is source-available. The published `v0.1.0` and `v0.1.1`
+releases remain under their original MIT terms.
 
 ## Installation
 
 Install the stable package from Packagist:
 
 ```sh
-composer require gouveatech/authentication:^0.1.0
+composer require gouveatech/authentication:^0.2.0
 ```
 
 The package uses the stable `gouveatech/core`, `gouveatech/session`, and `gouveatech/security` `^0.1.0` contracts, plus PSR HTTP message, factory, and middleware interfaces. The published Session package requires `ext-session` even when an application supplies a custom store.
@@ -217,3 +218,16 @@ composer demo
 `composer check` runs strict Composer validation, PHP lint, PHPUnit, PHPStan, the locked dependency audit, and the integration demo. GitHub Actions covers PHP 8.1–8.5 on Ubuntu and Windows, plus the GouveaTech Code Audit.
 
 See [CHANGELOG.md](CHANGELOG.md), [SECURITY.md](SECURITY.md), and [LICENSE](LICENSE).
+
+## License
+
+Version `0.2.0` is source-available under the MIT License, Commons Clause 1.0
+and GouveaTech Commercial Integration and Attribution Addendum 1.0. It permits
+free use, study, modification, redistribution and integration into commercial
+software and paid SaaS products with substantial independent functionality,
+including where Authentication contributes substantially to product value.
+Selling or hosting Authentication itself, or a substantially equivalent
+renamed or mechanically modified package, remains restricted. Preserve
+original notices and identify authorship accurately. The published `v0.1.0`
+and `v0.1.1` releases remain under their original MIT terms. This is not an
+OSI-approved Open Source license. See [LICENSE](LICENSE).

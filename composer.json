@@ -2,7 +2,7 @@
   "name": "gouveatech/authentication",
   "description": "Session-backed authentication and password recovery contracts for the GouveaTech PHP Framework.",
   "type": "library",
-  "license": "MIT",
+  "license": "(MIT AND LicenseRef-GouveaTech-Source-Available-1.0)",
   "keywords": ["authentication", "passwords", "sessions", "security", "psr-15", "framework"],
   "homepage": "https://github.com/gouveatech/authentication",
   "authors": [

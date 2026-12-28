@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here.
 
+## [0.2.0] - 2026-12-28
+
+- Applies the source-available MIT, Commons Clause 1.0 and GouveaTech addendum
+  terms for this version; previous published versions retain their original
+  MIT terms.
+- Retains its existing compatible dependency constraints; no dependency update
+  was required for this licensing release.
+- No Authentication runtime source or public API changed in this release.
+
 ## [0.1.1] - 2026-12-19
 
 - Adds configurable authentication-failure responders while keeping the existing five-argument middleware constructor valid.
