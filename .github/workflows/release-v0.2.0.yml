@@ -1,19 +1,25 @@
 name: Release v0.2.0
 
 on:
+  push:
+    branches: [main]
   workflow_run:
     workflows: [CI]
     types: [completed]
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
   publish:
-    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'v0.2.0' && github.event.workflow_run.head_repository.full_name == github.repository }}
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'v0.2.0' && github.event.workflow_run.head_repository.full_name == github.repository) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check out the approved annotated tag
         uses: actions/checkout@v5
@@ -21,17 +27,30 @@ jobs:
           ref: refs/tags/v0.2.0
           fetch-depth: 0
           persist-credentials: false
+      - name: Detect an existing release without replacing it
+        id: release_state
+        run: |
+          if gh release view v0.2.0 >/dev/null 2>&1; then
+            echo 'exists=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'exists=false' >> "$GITHUB_OUTPUT"
+          fi
       - name: Verify tag, successful CI commit and changelog
+        if: steps.release_state.outputs.exists != 'true'
         env:
           CI_SHA: ${{ github.event.workflow_run.head_sha }}
+          RELEASE_SHA: ba128770571a5745c923e358bda24c2c285922fe
         run: |
           set -euo pipefail
           test "$(git cat-file -t refs/tags/v0.2.0)" = tag
           tag_commit="$(git rev-parse 'refs/tags/v0.2.0^{commit}')"
-          test "$tag_commit" = "$CI_SHA"
-          test "$(git rev-parse HEAD)" = "$tag_commit"
+          test "$tag_commit" = "$RELEASE_SHA"
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then test "$tag_commit" = "$CI_SHA"; fi
+          successful_ci="$(gh run list --workflow CI --event push --commit "$RELEASE_SHA" --json headSha,status,conclusion --limit 20)"
+          printf '%s' "$successful_ci" | jq -e --arg sha "$RELEASE_SHA" 'any(.[]; .headSha == $sha and .status == "completed" and .conclusion == "success")' >/dev/null
           grep -q '^## \[0.2.0\] - ' CHANGELOG.md
       - name: Build ZIP and portable SHA-256
+        if: steps.release_state.outputs.exists != 'true'
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
@@ -39,14 +58,9 @@ jobs:
           git -C "$GITHUB_WORKSPACE" archive --format=zip --prefix='gouveatech-authentication/' --output="$RUNNER_TEMP/$archive" 'refs/tags/v0.2.0^{commit}'
           sha256sum "$archive" > "$archive.sha256"
       - name: Publish GitHub Release with the repository token
-        env:
-          GH_TOKEN: ${{ github.token }}
+        if: steps.release_state.outputs.exists != 'true'
         run: |
           set -euo pipefail
-          if gh release view v0.2.0 >/dev/null 2>&1; then
-            echo 'The v0.2.0 release already exists; refusing to replace it.'
-            exit 1
-          fi
           gh release create v0.2.0 --verify-tag --title 'gouveatech/authentication v0.2.0' \
             --notes-file docs/RELEASE-NOTES-v0.2.0.md \
             "$RUNNER_TEMP/gouveatech-authentication-v0.2.0.zip" "$RUNNER_TEMP/gouveatech-authentication-v0.2.0.zip.sha256"
