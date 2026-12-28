@@ -29,7 +29,14 @@ use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Message\StreamFactoryInterface;
 
-require dirname(__DIR__, 2) . '/vendor/autoload.php';
+$autoload = dirname(__DIR__, 2) . '/vendor/autoload.php';
+if (!is_file($autoload)) {
+    $autoload = dirname(__DIR__, 4) . '/autoload.php';
+}
+if (!is_file($autoload)) {
+    throw new RuntimeException('The Composer autoloader for this demo was not found.');
+}
+require $autoload;
 
 /** Demo-only in-memory user provider. Production applications should use their own tenant-aware repository. */
 final class DemoUser implements AuthenticatableInterface

@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here.
 
+## [0.2.1] - 2026-12-28
+
+- Fixes the HTTP demo autoloader lookup for Composer-installed packages and
+  adds a regression test for the installed-package layout.
+- Retains the source-available license terms introduced in `0.2.0`.
+
 ## [0.2.0] - 2026-12-28
 
 - Applies the source-available MIT, Commons Clause 1.0 and GouveaTech addendum

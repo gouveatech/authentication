@@ -10,8 +10,8 @@ Session-backed authentication and password recovery for the GouveaTech PHP Frame
 - Core service provider; application-owned user and persistence adapters.
 - Source-available license; see [LICENSE](LICENSE).
 
-Version `0.2.0` is source-available. The published `v0.1.0` and `v0.1.1`
-releases remain under their original MIT terms.
+Versions `0.2.0` and `0.2.1` are source-available. The published `v0.1.0`
+and `v0.1.1` releases remain under their original MIT terms.
 
 ## Installation
 
@@ -221,7 +221,7 @@ See [CHANGELOG.md](CHANGELOG.md), [SECURITY.md](SECURITY.md), and [LICENSE](LICE
 
 ## License
 
-Version `0.2.0` is source-available under the MIT License, Commons Clause 1.0
+Versions `0.2.0` and `0.2.1` are source-available under the MIT License, Commons Clause 1.0
 and GouveaTech Commercial Integration and Attribution Addendum 1.0. It permits
 free use, study, modification, redistribution and integration into commercial
 software and paid SaaS products with substantial independent functionality,
